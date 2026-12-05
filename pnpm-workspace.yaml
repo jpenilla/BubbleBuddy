@@ -10,12 +10,12 @@ minimumReleaseAgeExclude:
 catalogMode: strict
 
 catalog:
-  "@earendil-works/pi-agent-core": ~1.5.2
-  "@earendil-works/pi-ai": ~1.5.2
-  "@earendil-works/pi-coding-agent": ~1.5.2
-  "@earendil-works/pi-durable": ~1.5.2
-  "@earendil-works/pi-schema": ~1.5.2
-  "@earendil-works/chord": ~1.5.2
+  "@earendil-works/pi-agent-core": ~1.8.0
+  "@earendil-works/pi-ai": ~1.8.0
+  "@earendil-works/pi-coding-agent": ~1.8.0
+  "@earendil-works/pi-durable": ~1.8.0
+  "@earendil-works/pi-schema": ~1.8.0
+  "@earendil-works/chord": ~1.8.0
   effect: 4.2.0
   "@effect/platform-node": 4.2.0
   "@effect/sql-sqlite-node": 4.2.0
