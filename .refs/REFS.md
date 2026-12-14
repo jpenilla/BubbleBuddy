@@ -10,5 +10,5 @@ Gitlinks pin exact commits; `Ref` names the intended release or update branch.
 | `.refs/executor` | `main` | Effect patterns for MCP, tool registries, services, and agent infrastructure. |
 | `.refs/incus` | `main` | Incus REST routes, operations, container files, and WebSocket exec behavior. |
 | `.refs/opencode` | `v2` | Alternative Effect architecture for agents, services, persistence, and tools. |
-| `.refs/pi` | `v1.8.0` | Pi agent sessions, durable harness, schemas, resource loading, tools, models, and SDK internals. |
+| `.refs/pi` | `v1.10.0` | Pi agent sessions, durable harness, schemas, resource loading, tools, models, and SDK internals. |
 | `.refs/mcp-typescript-sdk` | `@modelcontextprotocol/client@2.5.0` | MCP client and core protocol types, transports, capabilities, and lifecycle behavior. |
