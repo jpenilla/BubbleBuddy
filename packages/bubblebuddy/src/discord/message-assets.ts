@@ -3,6 +3,7 @@ import {
   type APIMessageComponent,
   ButtonStyle,
   ComponentType,
+  MenuActionItemStyle,
   type Message,
   MessageReferenceType,
 } from "discord.js";
@@ -182,6 +183,37 @@ export const collectMessageAssets = (message: Message<true>) => {
           return {
             type,
             ...(component.placeholder ? { placeholder: component.placeholder } : {}),
+            ...(component.disabled ? { disabled: true } : {}),
+          };
+        case ComponentType.Collapsible:
+          return {
+            type,
+            items: component.items.map((item) => ({
+              label: item.label,
+              ...(item.description ? { description: item.description } : {}),
+              components: item.components
+                .map(formatComponent)
+                .filter((child) => child !== undefined),
+            })),
+          };
+        case ComponentType.OverflowMenu:
+          return {
+            type,
+            groups: component.groups.map((group) => ({
+              ...(group.label ? { label: group.label } : {}),
+              components: group.components.map(formatComponent),
+            })),
+          };
+        case ComponentType.MenuActionItem:
+          return {
+            type,
+            ...(component.style === undefined || component.style === MenuActionItemStyle.Default
+              ? {}
+              : { style: MenuActionItemStyle[component.style].toLowerCase() }),
+            label: component.label,
+            ...(component.description ? { description: component.description } : {}),
+            ...(component.emoji ? { emoji: component.emoji } : {}),
+            ...("url" in component ? { url: component.url } : {}),
             ...(component.disabled ? { disabled: true } : {}),
           };
         case ComponentType.Separator:

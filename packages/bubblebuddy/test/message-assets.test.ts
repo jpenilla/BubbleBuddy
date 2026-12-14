@@ -58,6 +58,18 @@ describe("message assets", () => {
               type: 1,
               components: [
                 { type: 2, label: "Open", style: 1, custom_id: "open", disabled: false },
+                {
+                  type: 25,
+                  groups: [
+                    {
+                      label: "More",
+                      components: [
+                        { type: 26, label: "Delete", style: 2, custom_id: "delete" },
+                        { type: 26, label: "Docs", style: 3, url: "https://example.test/docs" },
+                      ],
+                    },
+                  ],
+                },
               ],
             },
             {
@@ -79,6 +91,18 @@ describe("message assets", () => {
               accessory: { type: 11, media: { url: "https://cdn.test/thumb" } },
             },
             { type: 13, file: { url: "attachment://report.pdf" }, name: "report.pdf" },
+            {
+              type: 24,
+              items: [
+                {
+                  label: "Details",
+                  components: [
+                    { type: 10, content: "Hidden" },
+                    { type: 14, spacing: 1, divider: true },
+                  ],
+                },
+              ],
+            },
           ],
         }),
       ],
@@ -97,10 +121,36 @@ describe("message assets", () => {
       type: "container",
       components: [
         { type: "text_display", content: "Hello" },
-        { type: "action_row", components: [{ type: "button", style: "primary", label: "Open" }] },
+        {
+          type: "action_row",
+          components: [
+            { type: "button", style: "primary", label: "Open" },
+            {
+              type: "overflow_menu",
+              groups: [
+                {
+                  label: "More",
+                  components: [
+                    { type: "menu_action_item", style: "danger", label: "Delete" },
+                    {
+                      type: "menu_action_item",
+                      style: "link",
+                      label: "Docs",
+                      url: "https://example.test/docs",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
         { type: "media_gallery", items: [{ description: "Scene", media: { asset: "a4" } }] },
         { type: "section", accessory: { type: "thumbnail", media: { asset: "a5" } } },
         { type: "file", file: { asset: "a1" } },
+        {
+          type: "collapsible",
+          items: [{ label: "Details", components: [{ type: "text_display", content: "Hidden" }] }],
+        },
       ],
     });
     expect(container).not.toHaveProperty("accent_color");
