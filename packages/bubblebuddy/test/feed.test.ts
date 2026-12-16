@@ -15,21 +15,27 @@ import {
   defineTool,
   Harness,
   MemoryStorage,
+  type Storage,
 } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { obj, str } from "@earendil-works/pi-schema";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { describe, expect, it } from "@effect/vitest";
 import {
   type APIEmbed,
   type APIMessageTopLevelComponent,
+  type AttachmentPayload,
   type GuildTextBasedChannel,
   Routes,
 } from "discord.js";
-import { Effect, Fiber, FiberSet } from "effect";
+import { Deferred, Effect, Fiber, FileSystem } from "effect";
 
 import { ChannelFeed } from "../src/discord/feed/channel-feed.ts";
 import { FeedDoc, type FeedState, writeState } from "../src/discord/feed/state.ts";
-import { Posting } from "../src/discord/posting.ts";
+import { DiscordToolContext } from "../src/discord/tool-context.ts";
+import { reactTool } from "../src/discord/tools/react.ts";
+import { makeSendTool } from "../src/discord/tools/send.ts";
 import { EMBED_COLOR } from "../src/discord/utils.ts";
 import { tryDurablePromise } from "../src/pi/durable.ts";
 
@@ -47,6 +53,16 @@ interface Shown {
   readonly revisions: MessageBody[];
 }
 
+const CUSTOM_EMOJI = {
+  id: "12345678901234567",
+  name: "wave",
+  animated: false,
+  available: true,
+  guild: { id: "guild" },
+  identifier: "wave:12345678901234567",
+  roles: { cache: new Map() },
+};
+
 /** A channel that records what is posted to it and how each message is edited, enforcing nonces as Discord does. */
 const recordingChannel = (
   options: {
@@ -60,11 +76,21 @@ const recordingChannel = (
 ) => {
   let lostResponse = false;
   const shown: Shown[] = [];
+  const reactions: { readonly emoji: string; readonly below: number }[] = [];
   const nonces = new Map<string, Shown>();
   const posted = new Set<() => void>();
   const channel = {
     id: "channel",
+    guild: { id: "guild", emojis: { cache: new Map([[CUSTOM_EMOJI.id, CUSTOM_EMOJI]]) } },
+    permissionsFor: () => null,
+    messages: {
+      react: async (_message: string, emoji: string) => {
+        if (emoji === "🎉") throw new Error("Reaction blocked");
+        reactions.push({ emoji, below: shown.length });
+      },
+    },
     client: {
+      emojis: { cache: new Map() },
       options: {},
       rest: {
         post: async (route: string, request: { body: MessageBody }) => {
@@ -108,7 +134,7 @@ const recordingChannel = (
       posted.add(check);
       check();
     });
-  return { channel, shown, awaitShown };
+  return { channel, shown, reactions, awaitShown };
 };
 
 type Recording = ReturnType<typeof recordingChannel>;
@@ -179,14 +205,16 @@ const createScheduleTool = defineTool({
 
 const TOOL_POST = "Posted by the tool";
 
-/** The shown channel's feed, which the test `discord_send` posts through, as the real one does. */
-interface ToolPosting {
-  executeOrdered?: Posting.ExecuteOrdered;
-}
+/** A call that posts `TOOL_POST` with a file, opened by `showChannel`'s `openFile`. */
+const sendCall = fauxToolCall("discord_send", {
+  content: TOOL_POST,
+  filePaths: ["file.bin"],
+  terminate: false,
+});
 
 /**
- * A conversation on the faux model, with a grouped tool (`bash`), one that posts itself (`discord_send`), and one with
- * its own card (`create_schedule`).
+ * A conversation on the faux model, with a grouped tool (`bash`), the real `discord_send` and `discord_react`, and one
+ * with its own card (`create_schedule`).
  */
 const openConversation = Effect.fnUntraced(function* (options: {
   readonly maxRetries: number;
@@ -196,21 +224,24 @@ const openConversation = Effect.fnUntraced(function* (options: {
   readonly bash?: () => Promise<void>;
   /** What a `create_schedule` call waits for before it finishes. */
   readonly createSchedule?: () => Promise<void>;
+  /** Where the conversation is kept; by default only in memory. */
+  readonly storage?: Storage;
 }) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
-  const posting: ToolPosting = {};
-  const runTool = yield* FiberSet.makeRuntimePromise();
   const registry = createRegistry();
+  const [send, react] = yield* Effect.all([
+    makeSendTool({ enableAgenticWorkspace: true }),
+    reactTool,
+  ]).pipe(Effect.provideService(DiscordToolContext, { channel: recordingChannel().channel }));
   registry.install(
     defineExtension({
       name: "test-tools",
       tools: [
         testTool("bash", options.bash),
-        testTool("discord_send", () =>
-          runTool(posting.executeOrdered?.(Posting.send({ content: TOOL_POST })) ?? Effect.void),
-        ),
+        send,
+        react,
         {
           ...createScheduleTool,
           execute: async (...args: Parameters<typeof createScheduleTool.execute>) => {
@@ -224,7 +255,7 @@ const openConversation = Effect.fnUntraced(function* (options: {
   const harness = yield* Effect.acquireRelease(
     tryDurablePromise((context) =>
       Harness.open(
-        new MemoryStorage(),
+        options.storage ?? new MemoryStorage(),
         {
           models,
           registry,
@@ -257,7 +288,7 @@ const openConversation = Effect.fnUntraced(function* (options: {
       await root.waitForIdle(context);
     });
 
-  return { harness, root, faux, posting, converse };
+  return { harness, root, faux, converse };
 });
 
 /** Shows `conversation` in a recording channel while `during` runs, as a channel session does. */
@@ -265,34 +296,30 @@ const showChannel = <A, E, R>(
   conversation: {
     readonly harness: Harness;
     readonly root: Conversation;
-    readonly posting: ToolPosting;
   },
   during: Effect.Effect<A, E, R>,
   {
     recording: { channel, shown } = recordingChannel(),
     showThinking = Effect.succeed(false),
+    openFile = () => Effect.succeed({ attachment: Buffer.from("data"), name: "file.bin" }),
   }: {
     readonly recording?: Recording;
     /** Read on every projection of the conversation. */
     readonly showThinking?: Effect.Effect<boolean>;
+    readonly openFile?: () => Effect.Effect<AttachmentPayload>;
   } = {},
 ) =>
   Effect.gen(function* () {
     yield* Effect.scoped(
       Effect.gen(function* () {
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            delete conversation.posting.executeOrdered;
-          }),
-        );
-        const feed = yield* ChannelFeed.make({
+        yield* ChannelFeed.make({
           channel,
           harness: conversation.harness,
           conversation: conversation.root,
           showThinking,
+          openFile,
           sessionName: "session",
         }).pipe(Effect.provide(NodeCrypto.layerDigest));
-        conversation.posting.executeOrdered = feed.executeOrdered;
         yield* during;
       }),
     );
@@ -466,7 +493,7 @@ describe("channel feed", () => {
       const shown = yield* showChannel(
         conversation,
         conversation.converse([
-          toolRound("discord_send", "bash"),
+          fauxAssistantMessage([sendCall, fauxToolCall("bash", {})], { stopReason: "toolUse" }),
           toolRound("bash"),
           fauxAssistantMessage("Done"),
         ]),
@@ -484,7 +511,7 @@ describe("channel feed", () => {
       const shown = yield* showChannel(
         conversation,
         conversation.converse([
-          fauxAssistantMessage([fauxText("Here it is"), fauxToolCall("discord_send", {})], {
+          fauxAssistantMessage([fauxText("Here it is"), sendCall], {
             stopReason: "toolUse",
           }),
           fauxAssistantMessage("Done"),
@@ -498,6 +525,114 @@ describe("channel feed", () => {
         TOOL_POST,
         "Done",
       ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("withdraws an aborted call's message while it uploads, and shows what follows", () =>
+    Effect.gen(function* () {
+      const conversation = yield* openConversation({ maxRetries: 0 });
+      const uploading = yield* Deferred.make<void>();
+      const shown = yield* showChannel(
+        conversation,
+        Effect.gen(function* () {
+          const aborted = yield* Effect.forkChild(
+            conversation.converse([
+              fauxAssistantMessage([sendCall], {
+                stopReason: "toolUse",
+              }),
+            ]),
+          );
+          yield* Deferred.await(uploading);
+          yield* tryDurablePromise((context) => conversation.root.abort(context));
+          yield* Fiber.join(aborted);
+          yield* conversation.converse([fauxAssistantMessage("Next")]);
+        }),
+        { openFile: () => Effect.andThen(Deferred.succeed(uploading, undefined), Effect.never) },
+      );
+
+      expect(shown.map((message) => latest(message).content)).toEqual([undefined, "Next"]);
+      expect(embedOf(shown[0])?.description).toContain("aborted");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("picks up a message cut off by a crash, without repeating what came before it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "bb-feed-" });
+      const open = Effect.gen(function* () {
+        const storage = yield* tryDurablePromise(() => openNodeSqliteStorage(`${dir}/session.db`));
+        return yield* openConversation({ maxRetries: 0, storage });
+      });
+
+      const crashed = yield* open;
+      const uploading = yield* Deferred.make<void>();
+      const storageClosed = yield* Deferred.make<void>();
+      const before = yield* showChannel(
+        crashed,
+        Effect.gen(function* () {
+          crashed.faux.setResponses([
+            fauxAssistantMessage([fauxText("Here it is"), sendCall], {
+              stopReason: "toolUse",
+            }),
+          ]);
+          yield* tryDurablePromise((context) =>
+            crashed.root.submit({ type: "input", content: "hi" }, context),
+          );
+          yield* Deferred.await(uploading);
+          // As in a crash, the feed cannot store anything more.
+          yield* tryDurablePromise((context) => crashed.harness.close(context));
+          yield* Deferred.succeed(storageClosed, undefined);
+        }),
+        {
+          openFile: () =>
+            Deferred.succeed(uploading, undefined).pipe(
+              Effect.andThen(Deferred.await(storageClosed)),
+              Effect.andThen(Effect.die(new Error("Crashed"))),
+            ),
+        },
+      );
+      expect(before.map((message) => latest(message).content)).toEqual(["Here it is"]);
+
+      const reopened = yield* open;
+      reopened.faux.setResponses([fauxAssistantMessage("Done")]);
+      // In a new recording, which has forgotten the nonces of earlier posts.
+      const after = yield* showChannel(
+        reopened,
+        tryDurablePromise((context) => reopened.root.waitForIdle(context)),
+      );
+      expect(after.map((message) => latest(message).content)).toEqual([TOOL_POST, "Done"]);
+    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer)),
+  );
+
+  it.effect("adds reactions in order below earlier text, and tells the model which failed", () =>
+    Effect.gen(function* () {
+      const recording = recordingChannel();
+      const conversation = yield* openConversation({ maxRetries: 0 });
+      const call = (...emojis: string[]) =>
+        fauxToolCall("discord_react", { messageId: "1", emojis, terminate: false });
+      let results: unknown;
+      yield* showChannel(
+        conversation,
+        conversation.converse([
+          fauxAssistantMessage(
+            [fauxText("Vote"), call("1️⃣", "🎉"), call("<:wave:12345678901234567>")],
+            {
+              stopReason: "toolUse",
+            },
+          ),
+          ({ messages }) => {
+            results = messages.slice(-2);
+            return fauxAssistantMessage("Done");
+          },
+        ]),
+        { recording },
+      );
+
+      expect(recording.reactions).toEqual([
+        { emoji: "1️⃣", below: 1 },
+        { emoji: "wave:12345678901234567", below: 1 },
+      ]);
+      expect(JSON.stringify(results)).toContain("🎉: Reaction blocked");
     }).pipe(Effect.scoped),
   );
 

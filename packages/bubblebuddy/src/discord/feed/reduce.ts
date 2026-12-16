@@ -19,7 +19,7 @@ import {
   type TaskOutcome,
 } from "@earendil-works/pi-durable";
 
-import { ToolPolicy } from "./policies.ts";
+import { type Requests } from "./requests.ts";
 import {
   type AnswerBlock,
   type CompactionProgress,
@@ -28,15 +28,22 @@ import {
   isFinal,
   isRowFinal,
   liveState,
+  requestKey,
   type RetryStatus,
   type ToolResult,
   type ToolRow,
 } from "./state.ts";
-import { formatToolDescription } from "./tool-description.ts";
+import { ToolDisplay } from "./tool-display.ts";
 
 /** What to project: thinking is left out unless it is shown. */
 export interface Options {
   readonly showThinking: boolean;
+}
+
+/** What the feed follows, as of one commit. */
+export interface Revision {
+  readonly view: ConversationView;
+  readonly requests: Requests;
 }
 
 const MAX_TOOLS_PER_GROUP = 8;
@@ -47,7 +54,8 @@ const closeGroup = (next: FeedState) => {
 };
 
 const append = (next: FeedState, key: string, view: ItemView) => {
-  closeGroup(next);
+  // Reactions go on a message already there.
+  if (view.type !== "request" || view.request.type !== "reactions") closeGroup(next);
   next.items.push({ key, revision: 1, shown: 0, view });
 };
 
@@ -109,7 +117,7 @@ const addToolRow = (next: FeedState, entry: EntryId, row: ToolRow) => {
 const projectToolCall = (next: FeedState, entry: EntryRecord, call: ToolCall) => {
   const generation = entry.byTaskId;
   const calledBy = generation === undefined ? {} : { generation };
-  if (ToolPolicy.isStandaloneCard(call.name)) {
+  if (ToolDisplay.isCardTool(call.name)) {
     const view: ItemView = {
       type: "toolCard",
       toolName: call.name,
@@ -120,8 +128,9 @@ const projectToolCall = (next: FeedState, entry: EntryRecord, call: ToolCall) =>
     append(next, toolCardKey(entry.id, call.id), view);
     return;
   }
-  if (ToolPolicy.forTool(call.name) !== "grouped") return;
-  const description = formatToolDescription(call.name, call.arguments);
+  const display = ToolDisplay.forTool(call.name);
+  if (display.type !== "row") return;
+  const description = display.describe?.(call.arguments);
   addToolRow(next, entry.id, {
     phase: "running",
     callId: call.id,
@@ -219,11 +228,7 @@ const settleToolCall = (next: FeedState, message: ToolResultMessage) => {
 const projectEntry = (next: FeedState, entry: EntryRecord, options: Options) => {
   const message = entry.model?.[0];
   if (message?.role === "assistant") projectAnswer(next, entry, message, options);
-  else if (message?.role === "toolResult") {
-    settleToolCall(next, message);
-    // The tool's post is in the channel now: later calls go below it.
-    if (ToolPolicy.forTool(message.toolName) === "posts") closeGroup(next);
-  }
+  else if (message?.role === "toolResult") settleToolCall(next, message);
 };
 
 // pi.live
@@ -340,6 +345,21 @@ const projectCompactions = (next: FeedState, live: LiveState) => {
   }
 };
 
+/** Adds what calls ask for; a call that ended, such as an aborted one, no longer wants it. */
+const projectRequests = (next: FeedState, live: LiveState, requests: Requests) => {
+  const unfinished = (live.tools ?? []).filter(({ status }) => status !== "done");
+  next.items = next.items.filter(
+    ({ view }) =>
+      view.type !== "request" || unfinished.some(({ taskId }) => taskId === view.taskId),
+  );
+  for (const { taskId } of unfinished) {
+    const request = taskId === undefined ? undefined : requests[taskId];
+    if (taskId === undefined || request === undefined) continue;
+    const key = requestKey(taskId);
+    if (findIndex(next, key) === -1) append(next, key, { type: "request", taskId, request });
+  }
+};
+
 /** The state for a channel attaching to `view` without a stored projection: history before it stays unposted. */
 export const attach = (view: ConversationView): FeedState => {
   const cursor = view.entries.at(-1)?.id ?? view.before;
@@ -366,7 +386,7 @@ const applyEntries = (next: FeedState, entries: readonly EntryRecord[], options:
   }
 };
 
-const applyLive = (next: FeedState, live: LiveState) => {
+const applyLive = (next: FeedState, live: LiveState, requests: Requests) => {
   const failure = live.runFailure;
   const failedRun = failure?.inputs[0];
   if (failure !== undefined && failedRun !== undefined && failedRun !== next.reportedFailure) {
@@ -375,13 +395,18 @@ const applyLive = (next: FeedState, live: LiveState) => {
   followRun(next, live);
   if (next.run !== undefined && live.run !== undefined) projectRetry(next, live, live.run.taskId);
   projectCompactions(next, live);
+  projectRequests(next, live, requests);
 };
 
-/** Projects the next revision of the conversation: its entries after the cursor, then its live state. */
-export const reduce = (state: FeedState, view: ConversationView, options: Options): FeedState =>
+/** Projects the next revision: the conversation's entries after the cursor, then its live state and requests. */
+export const reduce = (
+  state: FeedState,
+  { view, requests }: Revision,
+  options: Options,
+): FeedState =>
   update(state, (next) => {
     applyEntries(next, view.entries, options);
-    applyLive(next, liveState(view) ?? {});
+    applyLive(next, liveState(view) ?? {}, requests);
   });
 
 const settledStatus = (

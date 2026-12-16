@@ -26,6 +26,7 @@ import { GuestPath, IncusClient } from "incus-api";
 
 import { AppHome } from "../config/env.ts";
 import { FileConfig, type McpServerConfigEntry } from "../config/file.ts";
+import { openAttachment } from "../discord/attachments.ts";
 import { ChannelFeed } from "../discord/feed/channel-feed.ts";
 import { DiscordToolContext } from "../discord/tool-context.ts";
 import { makeDiscordTools } from "../discord/tools.ts";
@@ -266,6 +267,13 @@ export const createPiSession = (
         }),
     });
 
+    const discordTools = yield* makeDiscordTools({
+      enableAgenticWorkspace: config.enableAgenticWorkspace,
+    }).pipe(
+      Effect.provideService(DiscordToolContext, DiscordToolContext.of({ channel: input.channel })),
+      Effect.provideService(SessionContainer.Service, sessionContainer),
+    );
+
     const mcpTools = yield* Effect.forEach(
       Object.entries(config.mcpServers),
       ([name, server]) => loadMcpServerTools(name, server),
@@ -281,45 +289,6 @@ export const createPiSession = (
       : [];
 
     const registry = createRegistry();
-    const harness = yield* openHarness({ channelId: input.channel.id, sessionFile, registry });
-    const closed = yield* Effect.promise(() => harness.closed).pipe(Effect.forkScoped);
-
-    const root = yield* tryDurablePromise((context) => harness.root(context)).pipe(
-      initError("Failed to open conversation"),
-    );
-    yield* tryDurablePromise((context) =>
-      root.configure(
-        {
-          model: { provider: piContext.model.provider, modelId: piContext.model.id },
-          thinkingLevel: config.thinkingLevel,
-        },
-        context,
-      ),
-    ).pipe(initError("Failed to configure conversation"));
-
-    const feed = yield* ChannelFeed.make({
-      channel: input.channel,
-      harness,
-      conversation: root,
-      showThinking: input.showThinking,
-      sessionName: sessionFile.name,
-    }).pipe(initError("Failed to show the conversation in the channel"));
-    const toolContextLayer = Layer.succeed(
-      DiscordToolContext,
-      DiscordToolContext.of({
-        channel: input.channel,
-        executeOrdered: feed.executeOrdered,
-      }),
-    );
-
-    const discordTools = yield* makeDiscordTools({
-      enableAgenticWorkspace: config.enableAgenticWorkspace,
-    }).pipe(
-      Effect.provide(toolContextLayer),
-      Effect.provideService(SessionContainer.Service, sessionContainer),
-    );
-
-    // Installed into the open harness, as Discord tools post through the feed: stored work waits until it is asked to run.
     const extension = defineExtension({
       name: "bubblebuddy",
       tools: [...incusTools, ...discordTools, ...mcpTools],
@@ -345,6 +314,35 @@ export const createPiSession = (
       catch: (error) =>
         new PiSessionInitError({ message: "Failed to install extension", cause: error }),
     });
+
+    const harness = yield* openHarness({ channelId: input.channel.id, sessionFile, registry });
+    const closed = yield* Effect.promise(() => harness.closed).pipe(Effect.forkScoped);
+
+    const root = yield* tryDurablePromise((context) => harness.root(context)).pipe(
+      initError("Failed to open conversation"),
+    );
+    yield* tryDurablePromise((context) =>
+      root.configure(
+        {
+          model: { provider: piContext.model.provider, modelId: piContext.model.id },
+          thinkingLevel: config.thinkingLevel,
+        },
+        context,
+      ),
+    ).pipe(initError("Failed to configure conversation"));
+
+    yield* ChannelFeed.make({
+      channel: input.channel,
+      harness,
+      conversation: root,
+      showThinking: input.showThinking,
+      openFile: (path) =>
+        openAttachment(input.channel, path).pipe(
+          Effect.provideService(SessionContainer.Service, sessionContainer),
+          Effect.provideService(GuestPath.Service, guestPath),
+        ),
+      sessionName: sessionFile.name,
+    }).pipe(initError("Failed to show the conversation in the channel"));
 
     // A run starts its background compaction in the same commit as other run work, so once the conversation is idle,
     // every background task the run started is live.

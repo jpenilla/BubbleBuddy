@@ -1,33 +1,26 @@
 import {
+  type AttachmentPayload,
   type ContainerBuilder,
   type EmbedBuilder,
   type MessageCreateOptions,
   type MessageEditOptions,
+  type MessageMentionOptions,
   MessageFlags,
 } from "discord.js";
 
 import { splitDiscordMessage, splitThinkingStatus } from "../response-formatting.ts";
 import { CompactionCard } from "./cards/compaction.ts";
 import { RunCard } from "./cards/run.ts";
-import { ScheduleCard } from "./cards/schedule.ts";
 import { ToolsCard } from "./cards/tools.ts";
-import { type StandaloneCard } from "./policies.ts";
-import { type CardView, type Notice, type PostsView, type ToolResult } from "./state.ts";
+import { type MessageRequest } from "./requests.ts";
+import { type CardView, type Notice, type PostsView } from "./state.ts";
+import { ToolDisplay } from "./tool-display.ts";
 
 /** A card's message: posted once, then edited. */
 interface Card {
   readonly post: MessageCreateOptions;
   readonly edit: MessageEditOptions;
 }
-
-/** Renders a standalone tool card: pending until the call has a result. */
-type CardFormatter = (args: unknown, result: ToolResult | undefined) => ContainerBuilder;
-
-const cardFormatters = {
-  create_schedule: ScheduleCard.create,
-  update_schedule: ScheduleCard.update,
-  cancel_schedule: ScheduleCard.cancel,
-} satisfies Record<StandaloneCard, CardFormatter>;
 
 const embedCard = (embed: EmbedBuilder): Card => ({
   post: { embeds: [embed] },
@@ -52,6 +45,30 @@ const noticeEmbed = (notice: Notice): EmbedBuilder => {
   }
 };
 
+/** A tool's message; the first part has the reply, stickers and files. */
+export const renderMessage = (
+  { content = "", reply, stickers }: MessageRequest,
+  files: AttachmentPayload[],
+): MessageCreateOptions[] => {
+  const [first, ...rest] = splitDiscordMessage(content);
+  const allowedMentions: MessageMentionOptions | undefined =
+    reply?.ping === false
+      ? { parse: ["users", "roles", "everyone"], repliedUser: false }
+      : undefined;
+  return [
+    {
+      content: first,
+      stickers,
+      files,
+      allowedMentions,
+      ...(reply === undefined
+        ? {}
+        : { reply: { messageReference: reply.messageId, failIfNotExists: true } }),
+    },
+    ...rest.map((part) => ({ content: part, allowedMentions })),
+  ];
+};
+
 export const renderPosts = (view: PostsView): MessageCreateOptions[] => {
   switch (view.type) {
     case "answer":
@@ -71,7 +88,7 @@ export const renderCard = (view: CardView): Card => {
     case "toolGroup":
       return componentCard(ToolsCard.create(view.rows));
     case "toolCard":
-      return componentCard(cardFormatters[view.toolName](view.arguments, view.result));
+      return componentCard(ToolDisplay.renderCard(view.toolName, view.arguments, view.result));
     case "retry":
       return embedCard(RunCard.retry(view.status));
     case "compaction":

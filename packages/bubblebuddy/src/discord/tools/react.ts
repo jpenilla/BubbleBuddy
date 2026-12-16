@@ -1,11 +1,11 @@
 import { arr, bool, obj, str } from "@earendil-works/pi-schema";
 import { parseEmoji } from "discord.js";
-import { Effect, Result } from "effect";
+import { Effect } from "effect";
 
 import { AgentToolError, defineEffectTool } from "../../pi/effect-tool.ts";
 import { listUsableCustomEmojis } from "../assets.ts";
+import { requestFromFeed, requestOutcome } from "../feed/requests.ts";
 import { DiscordToolContext } from "../tool-context.ts";
-import { tryDiscordJsPromise } from "../utils.ts";
 
 export const reactTool = defineEffectTool({
   name: "discord_react",
@@ -25,16 +25,16 @@ export const reactTool = defineEffectTool({
       description: "End the turn after these reactions succeed.",
     }),
   }),
-  replay: "unsafe",
-  execute: (params) =>
+  replay: "safe",
+  // Reactions show in the order they are added, also across calls.
+  executionMode: "sequential",
+  execute: (params, api) =>
     Effect.gen(function* () {
       const context = yield* DiscordToolContext;
-      const targetMessage = yield* tryDiscordJsPromise(() =>
-        context.channel.messages.fetch(params.messageId),
-      );
       const customEmojiById = new Map(
         listUsableCustomEmojis(context).map((emoji) => [emoji.id, emoji]),
       );
+      const emojis: string[] = [];
       const failures: string[] = [];
 
       for (const input of params.emojis) {
@@ -42,20 +42,18 @@ export const reactTool = defineEffectTool({
         const emoji = parsed?.id
           ? customEmojiById.get(parsed.id)?.identifier
           : parsed?.name || undefined;
-        if (emoji === undefined) {
-          failures.push(`${input}: invalid or not available`);
-          continue;
-        }
-
-        const result = yield* context
-          .executeOrdered(tryDiscordJsPromise(() => targetMessage.react(emoji)))
-          .pipe(Effect.result);
-        if (Result.isFailure(result)) {
-          const raw = result.failure.cause;
-          failures.push(`${emoji}: ${raw instanceof Error ? raw.message : String(raw)}`);
-        }
+        if (emoji === undefined) failures.push(`${input}: invalid or not available`);
+        else emojis.push(emoji);
       }
 
+      if (emojis.length > 0) {
+        const outcome = yield* requestOutcome(api);
+        if (outcome === undefined) {
+          const { messageId } = params;
+          return yield* requestFromFeed(api, { type: "reactions", messageId, emojis });
+        }
+        if (outcome.error !== undefined) failures.push(outcome.error);
+      }
       if (failures.length > 0) {
         return yield* new AgentToolError({
           message: `Failed to add reactions:\n${failures.join("\n")}`,

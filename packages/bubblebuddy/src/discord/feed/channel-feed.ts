@@ -6,39 +6,56 @@ import {
   type EntryId,
   type EntryRecord,
   type Harness,
+  LiveDoc,
   type Page,
   type TaskId,
 } from "@earendil-works/pi-durable";
-import { type GuildTextBasedChannel } from "discord.js";
-import { Cause, Effect, Queue, Semaphore } from "effect";
+import {
+  type AttachmentPayload,
+  type GuildTextBasedChannel,
+  type MessageCreateOptions,
+} from "discord.js";
+import { Cause, Deferred, Effect, Queue, type Scope, Semaphore } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64Url } from "effect/encoding";
 
 import { tryDurablePromise } from "../../pi/durable.ts";
-import { Posting } from "../posting.ts";
+import { AgentToolError } from "../../pi/effect-tool.ts";
 import { createTypingIndicator } from "../typing-indicator.ts";
-import { editMessage, sendChunkedMessage, sendMessage } from "../utils.ts";
-import { ToolPolicy } from "./policies.ts";
-import { attach, reduce, settleCompaction, unsettledCompactions } from "./reduce.ts";
-import { renderCard, renderPosts } from "./render.ts";
+import { DiscordJsError, editMessage, sendMessage, tryDiscordJsPromise } from "../utils.ts";
+import { attach, reduce, type Revision, settleCompaction, unsettledCompactions } from "./reduce.ts";
+import { renderCard, renderMessage, renderPosts } from "./render.ts";
+import {
+  type FeedRequest,
+  REQUEST_HANDLED_KEY,
+  RequestHandled,
+  type ReactionsRequest,
+  type Requests,
+  RequestsDoc,
+} from "./requests.ts";
 import {
   FeedDoc,
   type FeedState,
-  isCard,
   isPending,
+  type CardView,
   type Item,
   liveState,
+  markFailed,
   markPosted,
   markShown,
   prune,
+  requestKey,
   writeState,
 } from "./state.ts";
+import { ToolDisplay } from "./tool-display.ts";
 
 interface Options {
   readonly channel: GuildTextBasedChannel;
   readonly harness: Harness;
   readonly conversation: Conversation;
   readonly showThinking: Effect.Effect<boolean>;
+  /** Opens a container's file to post it, for as long as the scope. */
+  readonly openFile: (path: string) => Effect.Effect<AttachmentPayload, Error, Scope.Scope>;
   /** Tells this session's Discord nonces apart from other sessions': Discord checks nonces per author, not channel. */
   readonly sessionName: string;
 }
@@ -46,18 +63,46 @@ interface Options {
 const NONCE_LENGTH = 25;
 const ENTRY_PAGE_SIZE = 100;
 
+const showsAsMessage = (tool: string) => ToolDisplay.forTool(tool).type === "message";
+
 /** Whether the model is writing a message to the channel: an answer's text, or a call to a tool that posts. */
 const isWriting = (view: ConversationView): boolean => {
   const writing = liveState(view)?.generation?.message?.content.at(-1);
   if (writing?.type === "text") return writing.text.length > 0;
-  return writing?.type === "toolCall" && ToolPolicy.forTool(writing.name) === "posts";
+  return writing?.type === "toolCall" && showsAsMessage(writing.name);
 };
 
-/** The running call to a tool that posts; such tools run one at a time. */
-const postingCall = (view: ConversationView): string | undefined =>
-  liveState(view)?.tools?.find(
-    ({ name, status }) => status === "running" && ToolPolicy.forTool(name) === "posts",
-  )?.callId;
+/** Whether a started call's message has yet to reach the channel, from before the call asks for it. */
+const isPosting = (state: FeedState, view: ConversationView): boolean =>
+  (liveState(view)?.tools ?? []).some(({ name, status, taskId }) => {
+    if (!showsAsMessage(name) || status === "pending" || status === "done") return false;
+    const item = state.items.find(({ key }) => taskId !== undefined && key === requestKey(taskId));
+    return item === undefined || isPending(item);
+  });
+
+/** Why something failed, for the model: Discord's own reason, if it has one. */
+const failureReason = (error: unknown): string => {
+  const reason = error instanceof DiscordJsError ? error.cause : error;
+  return reason instanceof Error ? reason.message : String(reason);
+};
+
+/** Adds every reaction it can, in order, then fails with the ones it could not. */
+const addReactions = Effect.fn("ChannelFeed.addReactions")(function* (
+  channel: GuildTextBasedChannel,
+  { messageId, emojis }: ReactionsRequest,
+) {
+  const failures: string[] = [];
+  for (const emoji of emojis) {
+    yield* tryDiscordJsPromise(() => channel.messages.react(messageId, emoji)).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          failures.push(`${emoji}: ${failureReason(error)}`);
+        }),
+      ),
+    );
+  }
+  if (failures.length > 0) return yield* new AgentToolError({ message: failures.join("\n") });
+});
 
 /** The transcript's entries after `cursor`, up to `last`. */
 const entriesAfter = Effect.fnUntraced(function* (
@@ -115,33 +160,31 @@ const readOutcome = (harness: Harness, taskId: TaskId<CompactionResult>) =>
 
 /**
  * Shows a conversation in its channel for the rest of the scope, resuming from the stored projection. Everything posted
- * to the channel, the conversation's output and tools' posts, goes through one lane.
+ * to the channel, tools' messages included, is an item of the projection.
  */
 export const make = Effect.fn("ChannelFeed.make")(function* ({
   channel,
   harness,
   conversation,
   showThinking,
+  openFile,
   sessionName,
 }: Options) {
   const digest = yield* Digest.Digest;
   const lane = yield* Semaphore.make(1);
   const typing = yield* createTypingIndicator({ channel });
   let current: ConversationView | undefined;
-  /** The posting call whose message has landed: it may run on, but nothing more is on its way. */
-  let landedCall: string | undefined;
   /** Typing shows from when the model starts writing a message until the channel has it. */
   const updateTyping = Effect.suspend(() => {
     if (current === undefined) return Effect.void;
-    const call = postingCall(current);
-    const onItsWay = isWriting(current) || (call !== undefined && call !== landedCall);
-    return onItsWay ? typing.activate : typing.deactivate;
+    return isWriting(current) || isPosting(state, current) ? typing.activate : typing.deactivate;
   });
+  /** The item being shown, and how to stop once nothing wants it any more. */
+  let showing: { readonly key: string; readonly withdrawn: Deferred.Deferred<void> } | undefined;
   /** Asks for a pass; one request covers every change before its pass starts. */
   const passRequests = yield* Queue.sliding<void>(1);
-  /** The conversation's revisions still to project: one per commit, in commit order. */
-  const revisions = yield* Queue.unbounded<ConversationView>();
-  const projecting = yield* Semaphore.make(1);
+  /** The revisions still to project: one per commit, in commit order. */
+  const revisions = yield* Queue.unbounded<Revision>();
 
   const stored = yield* tryDurablePromise((context) =>
     harness.snapshot(FeedDoc, conversation.id, context),
@@ -154,10 +197,25 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
     const snapshot = state;
     if (snapshot === persisted) return;
     yield* tryDurablePromise((context) =>
-      conversation.commit(
-        async (tx) => writeState(await tx.doc(FeedDoc, conversation.id), snapshot),
-        context,
-      ),
+      conversation.commit(async (tx) => {
+        // Before any write, as pi-durable requires. A call already woken ignores it.
+        await Promise.all(
+          snapshot.items.map(async (item) => {
+            if (item.view.type !== "request" || isPending(item)) return;
+            const outcome = item.error === undefined ? {} : { error: item.error };
+            await tx.signal(item.view.taskId, RequestHandled, REQUEST_HANDLED_KEY, outcome);
+          }),
+        );
+        writeState(await tx.doc(FeedDoc, conversation.id), snapshot);
+        const { tools = [] } = await tx.doc(LiveDoc, conversation.id);
+        const { requests } = await tx.doc(RequestsDoc, conversation.id);
+        for (const id of Object.keys(requests)) {
+          const isUnfinished = tools.some(
+            ({ taskId, status }) => String(taskId) === id && status !== "done",
+          );
+          if (!isUnfinished) Reflect.deleteProperty(requests, id);
+        }
+      }, context),
     );
     persisted = snapshot;
   });
@@ -179,16 +237,31 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
         })),
       );
 
-  /** Posts or edits an item's message, and records which revision the channel now shows. */
-  const showItem = Effect.fnUntraced(function* ({ key, view, revision, message, posted }: Item) {
-    if (!isCard(view)) {
-      for (const [part, post] of renderPosts(view).entries()) {
-        // With its text: another version may split the answer differently.
-        yield* sendMessage(channel, { ...post, ...(yield* nonce(key, part, post.content)) });
-      }
-      state = markShown(state, key, revision);
-      return;
+  /** Posts a message, which clears the typing indicator unless it overtakes a typing request. */
+  const post = (message: MessageCreateOptions) =>
+    Effect.andThen(typing.settle, sendMessage(channel, message));
+
+  const postAll = Effect.fnUntraced(function* (
+    key: string,
+    messages: readonly MessageCreateOptions[],
+  ) {
+    for (const [part, message] of messages.entries()) {
+      // With its text: another version may split the answer differently.
+      yield* post({ ...message, ...(yield* nonce(key, part, message.content)) });
     }
+  });
+
+  const carryOut = Effect.fnUntraced(function* (key: string, request: FeedRequest) {
+    if (request.type === "reactions") return yield* addReactions(channel, request);
+    const files = yield* Effect.forEach(request.files ?? [], openFile);
+    yield* postAll(key, renderMessage(request, files));
+  }, Effect.scoped);
+
+  /** Posts or edits a card's message. */
+  const showCard = Effect.fnUntraced(function* (
+    { key, revision, message, posted }: Item,
+    view: CardView,
+  ) {
     const card = renderCard(view);
     if (message !== undefined) {
       yield* editMessage(channel, message, card.edit);
@@ -199,59 +272,83 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
       state = markPosted(state, key, revision);
       yield* store;
     }
-    const sent = yield* sendMessage(channel, { ...card.post, ...(yield* nonce(key)) });
+    const sent = yield* post({ ...card.post, ...(yield* nonce(key)) });
     // Posting again may return the first post: if that is an older revision, the item stays pending and is edited next.
     state = markShown(state, key, posted ?? revision, sent);
   });
 
-  /**
-   * Brings Discord up to the current state, item by item in channel order, then stores it. `root`: a pass of its own,
-   * not one a tool's post waits for, starts its own trace, as the session outlives the one that opened it.
-   */
-  const pass = (span: { readonly root: boolean }) =>
-    Effect.gen(function* () {
-      let item = state.items.find(isPending);
-      while (item !== undefined) {
-        const { key, revision } = item;
-        yield* showItem(item).pipe(
-          // A failed item is not retried: later items must not wait on it.
-          Effect.catchCause((cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
-            state = markShown(state, key, revision);
-            return Effect.logError("Failed to show channel feed item", cause).pipe(
-              Effect.annotateLogs({ feedItem: key }),
-            );
-          }),
-        );
-        item = state.items.find(isPending);
-      }
-    }).pipe(
-      // Interrupted too: what it showed is not posted again.
-      Effect.ensuring(store),
-      Effect.withSpan("ChannelFeed.pass", span),
-    );
-  const passInLane = lane.withPermit(pass({ root: true }));
+  /** Brings the channel up to an item's revision, and records it. */
+  const showItem = Effect.fnUntraced(function* (item: Item) {
+    const { key, revision, view } = item;
+    switch (view.type) {
+      case "answer":
+      case "notice":
+        yield* postAll(key, renderPosts(view));
+        break;
+      case "request":
+        yield* carryOut(key, view.request);
+        break;
+      default:
+        return yield* showCard(item, view);
+    }
+    state = markShown(state, key, revision);
+  });
+
+  /** Brings Discord up to the current state, item by item in channel order, storing it after each. */
+  const pass = Effect.gen(function* () {
+    let item = state.items.find(isPending);
+    while (item !== undefined) {
+      const { key, revision, view } = item;
+      const withdrawn = yield* Deferred.make<void>();
+      showing = { key, withdrawn };
+      yield* showItem(item).pipe(
+        Effect.raceFirst(Deferred.await(withdrawn)),
+        // A failed item is not retried: later items must not wait on it.
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+          const isDefect = Cause.hasDies(cause);
+          const error = isDefect ? "Internal error." : failureReason(Cause.squash(cause));
+          state = markFailed(state, key, revision, error);
+          // The call that asked for it reports the failure.
+          if (view.type === "request" && !isDefect) return Effect.void;
+          return Effect.logError("Failed to show channel feed item", cause).pipe(
+            Effect.annotateLogs({ feedItem: key }),
+          );
+        }),
+      );
+      showing = undefined;
+      yield* updateTyping;
+      yield* store;
+      item = state.items.find(isPending);
+    }
+  }).pipe(
+    // Interrupted too: what it showed is not posted again.
+    Effect.ensuring(store),
+    // Its own trace, as the session outlives the one that opened it.
+    Effect.withSpan("ChannelFeed.pass", { root: true }),
+    (pass) => lane.withPermit(pass),
+  );
   const requestPass = Queue.offer(passRequests, undefined);
 
   // Untraced: it runs on every change to the conversation, and only updates state.
   const apply = Effect.fnUntraced(
-    function* (views: readonly ConversationView[]) {
-      const latest = views.at(-1);
+    function* (next: readonly Revision[]) {
+      const latest = next.at(-1)?.view;
       if (latest === undefined) return;
       const options = { showThinking: yield* showThinking };
-      for (const view of views) {
+      for (const { view, requests } of next) {
         const missed = yield* missedEntries(conversation, state.cursor, view);
-        state = reduce(
-          state,
-          missed.length === 0 ? view : { ...view, entries: [...missed, ...view.entries] },
-          options,
-        );
+        const entries = missed.length === 0 ? view.entries : [...missed, ...view.entries];
+        state = reduce(state, { view: { ...view, entries }, requests }, options);
       }
       for (const taskId of unsettledCompactions(state, latest)) {
         const outcome = yield* readOutcome(harness, taskId);
         state = settleCompaction(state, taskId, outcome);
       }
       current = latest;
+      if (showing !== undefined && !state.items.some(({ key }) => key === showing?.key)) {
+        yield* Deferred.succeed(showing.withdrawn, undefined);
+      }
       yield* updateTyping;
       if (state !== persisted) yield* requestPass;
     },
@@ -259,40 +356,76 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
       Effect.logError("Failed to project conversation to the channel", cause),
     ),
   );
-  /** Brings the state up to the last commit. Not cut off once it took revisions, as a tool's post may be. */
-  const project = projecting.withPermit(
-    Effect.uninterruptible(Effect.flatMap(Queue.clear(revisions), apply)),
-  );
+  /** Brings the state up to the last commit. Not cut off once it took revisions. */
+  const project = Effect.uninterruptible(Effect.flatMap(Queue.clear(revisions), apply));
 
   // Forked before the final pass's finalizer, so it is interrupted after that pass.
-  yield* Queue.take(passRequests).pipe(
-    Effect.andThen(passInLane),
-    Effect.forever,
-    Effect.forkScoped,
-  );
+  yield* Queue.take(passRequests).pipe(Effect.andThen(pass), Effect.forever, Effect.forkScoped);
 
   // Runs after the observation's release: the final pass shows everything committed until then.
   yield* Effect.addFinalizer(() =>
-    passInLane.pipe(
+    pass.pipe(
       Effect.timeout("3 seconds"),
       Effect.ignore({ log: "Warn", message: "Timed out showing the channel feed" }),
     ),
   );
-  // An observer, not a watch: a watch folds the commits made while its listener runs, so a run that failed, or a
-  // compaction that ended, could be gone before the feed saw it.
+  // Observers, not watches: a watch folds the commits made while its listener runs, so a run that failed, or a
+  // compaction that ended, could be gone before the feed saw it. Both are called at each commit, so one queue has them
+  // in order.
+  const followed: { view?: ConversationView; requests?: Requests } = {};
+  const offerRevision = () => {
+    const { view, requests } = followed;
+    if (view !== undefined && requests !== undefined) {
+      Queue.offerUnsafe(revisions, { view, requests });
+    }
+  };
+  yield* Effect.acquireRelease(
+    tryDurablePromise(async (context) => {
+      // Only a document that exists can be observed.
+      await conversation.commit(async (tx) => {
+        await tx.doc(RequestsDoc, conversation.id);
+      }, context);
+      const observation = await harness.observeDoc(
+        RequestsDoc,
+        conversation.id,
+        {
+          advance: (call) => {
+            if (call.kind !== "value") return;
+            followed.requests = call.value.requests;
+            offerRevision();
+          },
+          end: () => {},
+        },
+        context,
+      );
+      if (observation === undefined) throw new Error("The requests document does not exist");
+      // Unless a later commit came first.
+      followed.requests ??= observation.value.requests;
+      return observation;
+    }),
+    (observation) => Effect.sync(() => observation.detach()),
+  );
   const observation = yield* Effect.acquireRelease(
     tryDurablePromise((context) =>
       harness.observeConversation(
         conversation.id,
         {
           advance: (call) => {
-            if (call.kind === "value") Queue.offerUnsafe(revisions, call.value);
+            if (call.kind !== "value") return;
+            followed.view = call.value;
+            offerRevision();
           },
           end: () => {},
         },
         context,
         // Inclusive: the cursor's entry comes again, and is skipped as projected.
         stored?.cursor === undefined ? undefined : { from: stored.cursor },
+      ),
+    ).pipe(
+      Effect.tap((observation) =>
+        Effect.sync(() => {
+          followed.view ??= observation.value;
+        }),
       ),
     ),
     (observation) =>
@@ -303,38 +436,10 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
   );
   if (stored === undefined) state = attach(observation.value);
 
-  yield* apply([observation.value]);
+  yield* apply([{ view: observation.value, requests: followed.requests ?? {} }]);
   // What the last run stored without showing, such as when its final pass timed out.
   if (state.items.some(isPending)) yield* requestPass;
   yield* Queue.peek(revisions).pipe(Effect.andThen(project), Effect.forever, Effect.forkScoped);
-
-  /** Sends a tool's message. Typing stays on meanwhile, as an upload can take long. */
-  const land = <A, E>(send: Effect.Effect<A, E>) =>
-    Effect.gen(function* () {
-      yield* typing.settle;
-      yield* send;
-      landedCall = current && postingCall(current);
-      yield* updateTyping;
-    });
-  const posting = Posting.Service.of({
-    send: (options) => land(sendMessage(channel, options)),
-    sendChunked: (options) => land(sendChunkedMessage(channel, options)),
-  });
-  const executeOrdered: Posting.ExecuteOrdered = Effect.fn("ChannelFeed.executeOrdered")(function* <
-    A,
-    E,
-  >(operation: Effect.Effect<A, E, Posting.Service>) {
-    return yield* lane.withPermit(
-      // A tool's call is committed before the tool runs, so this shows everything before it.
-      project.pipe(
-        // Interrupted with its tool, it leaves what it did not show pending: the commit that ends the tool shows it.
-        Effect.andThen(pass({ root: false })),
-        Effect.andThen(Effect.provideService(operation, Posting.Service, posting)),
-      ),
-    );
-  });
-
-  return { executeOrdered };
 });
 
 export * as ChannelFeed from "./channel-feed.ts";

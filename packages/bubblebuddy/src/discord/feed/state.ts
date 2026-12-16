@@ -14,7 +14,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { type Snowflake } from "discord.js";
 
-import { type StandaloneCard } from "./policies.ts";
+import { type FeedRequest } from "./requests.ts";
+import { type CardTool } from "./tool-display.ts";
 
 // Stored as a pi-durable document, so every type here is plain JSON.
 
@@ -55,14 +56,19 @@ export type Notice =
 
 export type AnswerBlock = { type: "text" | "thinking"; text: string };
 
-/** What an item shows: an answer posts one or more messages, every other item one. */
+/**
+ * What an item shows: answers and notices are posted, requests are carried out, and every other view is a card, posted
+ * once and edited after.
+ */
 export type ItemView =
   | { type: "answer"; blocks: AnswerBlock[] }
   | { type: "notice"; notice: Notice }
+  /** What the call `taskId` asked for, kept until the call ends so that it is not carried out again. */
+  | { type: "request"; taskId: TaskId; request: FeedRequest }
   | { type: "toolGroup"; rows: ToolRow[] }
   | {
       type: "toolCard";
-      toolName: StandaloneCard;
+      toolName: CardTool;
       callId: string;
       generation?: TaskId;
       arguments: JsonValue;
@@ -86,6 +92,8 @@ export type Item = {
   posted?: number;
   /** The posted card, for edits. */
   message?: Snowflake;
+  /** Why the latest revision could not be shown; it is not retried. */
+  error?: string;
   view: ItemView;
 };
 
@@ -105,25 +113,23 @@ export type FeedState = {
 
 export const isRowFinal = (row: ToolRow) => row.phase !== "running";
 
-/** The view types shown as one-off posts; every other view shows as a card. */
-const POSTS_TYPES = { answer: true, notice: true } as const satisfies Partial<
-  Record<ItemView["type"], true>
->;
-
-/** A view shown as one-off posts. */
-export type PostsView = Extract<ItemView, { readonly type: keyof typeof POSTS_TYPES }>;
+/** A view shown as one or more messages. */
+export type PostsView = Extract<ItemView, { readonly type: "answer" | "notice" }>;
 
 /** A view shown as one card, posted once and edited after. */
-export type CardView = Exclude<ItemView, PostsView>;
+export type CardView = Exclude<ItemView, PostsView | { readonly type: "request" }>;
 
-export const isCard = (view: ItemView): view is CardView => !Object.hasOwn(POSTS_TYPES, view.type);
+/** The key of what the call `taskId` asked for. */
+export const requestKey = (taskId: TaskId) => `request:${taskId}`;
 
-/** Whether a view no longer changes. */
+/** Whether a view no longer changes; a request only goes with its call. */
 export const isFinal = (view: ItemView): boolean => {
   switch (view.type) {
     case "answer":
     case "notice":
       return true;
+    case "request":
+      return false;
     case "toolGroup":
       return view.rows.every(isRowFinal);
     case "toolCard":
@@ -155,6 +161,14 @@ export const markShown = (
   message?: Snowflake,
 ): FeedState =>
   patchItem(state, key, { shown: revision, ...(message === undefined ? {} : { message }) });
+
+/** Records that `revision` of an item could not be shown. */
+export const markFailed = (
+  state: FeedState,
+  key: string,
+  revision: number,
+  error: string,
+): FeedState => patchItem(state, key, { shown: revision, error });
 
 /** Drops final items Discord already shows, except the open tools card. */
 export const prune = (state: FeedState): FeedState => {

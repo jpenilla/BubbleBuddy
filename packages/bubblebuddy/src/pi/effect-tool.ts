@@ -5,6 +5,7 @@ import {
   type ToolExecutionApi,
   type ToolExecutionMode,
   type ToolExecutionResult,
+  type ToolPark,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type * as PiSchema from "@earendil-works/pi-schema";
@@ -30,7 +31,7 @@ export interface EffectToolDefinition<Args, Details extends JsonValue, E, R> {
   execute(
     params: Args,
     api: ToolExecutionApi<Details>,
-  ): Effect.Effect<ToolExecutionResult<Details>, E, R>;
+  ): Effect.Effect<ToolExecutionResult<Details> | ToolPark, E, R>;
 }
 
 export const defineEffectTool = <Args, Details extends JsonValue, E, R>(

@@ -4,13 +4,9 @@ import {
   type GuildTextBasedChannel,
   type MessageCreateOptions,
   type MessageEditOptions,
-  type MessageMentionOptions,
-  type ReplyOptions,
   type Snowflake,
 } from "discord.js";
 import { Effect, Schema } from "effect";
-
-import { splitDiscordMessage } from "./response-formatting.ts";
 
 export const EMBED_COLOR = {
   danger: 0xe74c3c,
@@ -88,24 +84,4 @@ export const editMessage = Effect.fn("editMessage")(function* (
   yield* tryDiscordJsPromise((signal) =>
     channel.client.rest.patch(Routes.channelMessage(channel.id, id), { ...payload, signal }),
   );
-});
-
-export interface SendChunkedOptions {
-  readonly content: string;
-  readonly reply?: ReplyOptions;
-  readonly allowedMentions?: MessageMentionOptions;
-}
-
-/** Sends text split across as many messages as it needs, replying with the first. */
-export const sendChunkedMessage = Effect.fn("sendChunkedMessage")(function* (
-  channel: GuildTextBasedChannel,
-  { content, reply, allowedMentions }: SendChunkedOptions,
-) {
-  for (const [index, chunk] of splitDiscordMessage(content).entries()) {
-    yield* sendMessage(channel, {
-      content: chunk,
-      allowedMentions,
-      ...(index === 0 && reply !== undefined ? { reply } : {}),
-    });
-  }
 });
