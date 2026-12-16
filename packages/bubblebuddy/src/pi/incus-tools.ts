@@ -106,7 +106,7 @@ export const createIncusTools = Effect.fn("createIncusTools")(function* (
       const result = await runPromise(
         withContainer((container) =>
           container.exec(["/bin/sh", "-lc", `test -r ${shQuote(path)}`]),
-        ).pipe(Effect.withSpan("IncusExtension.read.access", { root: true })),
+        ).pipe(Effect.withSpan("IncusTools.read.access", { root: true })),
       );
       if (result.exitCode !== 0) {
         throw new Error(`File not readable: ${path}`);
@@ -127,7 +127,7 @@ export const createIncusTools = Effect.fn("createIncusTools")(function* (
                   }),
               },
             ),
-          ).pipe(Effect.withSpan("IncusExtension.read.detectImageMimeType", { root: true })),
+          ).pipe(Effect.withSpan("IncusTools.read.detectImageMimeType", { root: true })),
         );
         return detectSupportedImageMimeType(Buffer.concat(chunks));
       } catch {
@@ -139,7 +139,7 @@ export const createIncusTools = Effect.fn("createIncusTools")(function* (
       const data = await runPromise(
         withContainer((container) =>
           guestPath.of(path).pipe(Effect.flatMap(container.files.readBytes)),
-        ).pipe(Effect.withSpan("IncusExtension.read.readFile", { root: true })),
+        ).pipe(Effect.withSpan("IncusTools.read.readFile", { root: true })),
       );
       return Buffer.from(data);
     },
@@ -153,7 +153,7 @@ export const createIncusTools = Effect.fn("createIncusTools")(function* (
           guestPath
             .of(dir)
             .pipe(Effect.flatMap((path) => container.files.mkdir(path, { recursive: true }))),
-        ).pipe(Effect.withSpan("IncusExtension.write.mkdir", { root: true })),
+        ).pipe(Effect.withSpan("IncusTools.write.mkdir", { root: true })),
       );
     },
     // @effect-diagnostics-next-line asyncFunction:off -- Pi's write operation returns a promise.
@@ -168,7 +168,7 @@ export const createIncusTools = Effect.fn("createIncusTools")(function* (
                 container.files.write(path, Stream.make(bytes), { createParents: true }),
               ),
             ),
-        ).pipe(Effect.withSpan("IncusExtension.write.writeFile", { root: true })),
+        ).pipe(Effect.withSpan("IncusTools.write.writeFile", { root: true })),
       );
     },
   };
@@ -183,7 +183,7 @@ export const createIncusTools = Effect.fn("createIncusTools")(function* (
             "-lc",
             `test -r ${shQuote(path)} && test -w ${shQuote(path)}`,
           ]),
-        ).pipe(Effect.withSpan("IncusExtension.edit.access", { root: true })),
+        ).pipe(Effect.withSpan("IncusTools.edit.access", { root: true })),
       );
       if (result.exitCode !== 0) {
         throw new Error(`File not readable and writable: ${path}`);
@@ -222,7 +222,7 @@ export const createIncusTools = Effect.fn("createIncusTools")(function* (
               return yield* new AgentToolError({ message: "Sandbox internal error" });
             }),
           ),
-          Effect.withSpan("IncusExtension.bash.exec", { root: true }),
+          Effect.withSpan("IncusTools.bash.exec", { root: true }),
           Effect.exit,
         ),
         { signal: execOptions.signal },

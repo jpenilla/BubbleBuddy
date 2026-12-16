@@ -108,7 +108,7 @@ export interface ReadSessionStatusInput {
   readonly models: Models;
 }
 
-export const readSessionStatus = Effect.fn("PiSession.status")(function* (
+export const readSessionStatus = Effect.fn("readSessionStatus")(function* (
   input: ReadSessionStatusInput,
 ) {
   const [agent, live, view, usage] = yield* Effect.all(
@@ -147,9 +147,7 @@ export const readSessionStatus = Effect.fn("PiSession.status")(function* (
 });
 
 /** Pages through the conversation's stored history, so it costs more as the session grows. */
-export const countMessages = Effect.fn("PiSession.countMessages")(function* (
-  conversation: Conversation,
-) {
+export const countMessages = Effect.fn("countMessages")(function* (conversation: Conversation) {
   const counts = { user: 0, assistant: 0, toolCalls: 0, toolResults: 0, total: 0 };
   let cursor: Cursor | undefined;
   do {
