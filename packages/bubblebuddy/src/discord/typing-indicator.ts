@@ -1,11 +1,14 @@
 import { Routes, type GuildTextBasedChannel } from "discord.js";
-import { Cause, Effect, FiberHandle, Schedule, type Scope } from "effect";
+import { Cause, Effect, FiberHandle, Schedule, type Scope, Semaphore } from "effect";
 
 import { tryDiscordJsPromise } from "./utils.ts";
 
 export interface TypingIndicator {
   readonly activate: Effect.Effect<void>;
+  /** Stops the indicator, settled. */
   readonly deactivate: Effect.Effect<void>;
+  /** Waits for a request underway: a message that overtakes it would leave the indicator showing. */
+  readonly settle: Effect.Effect<void>;
 }
 
 interface CreateTypingIndicatorInput {
@@ -20,6 +23,8 @@ export const createTypingIndicator = (
 ): Effect.Effect<TypingIndicator, never, Scope.Scope> =>
   Effect.gen(function* () {
     const handle = yield* FiberHandle.make<void>();
+    /** Held during a request. */
+    const requesting = yield* Semaphore.make(1);
 
     const sendTyping = tryDiscordJsPromise((signal) =>
       input.channel.client.rest.post(Routes.channelTyping(input.channel.id), { signal }),
@@ -38,17 +43,19 @@ export const createTypingIndicator = (
       Effect.ignore(),
     );
 
-    const run = sendTyping.pipe(
-      Effect.repeat(Schedule.fixed(TYPING_INDICATOR_PULSE_INTERVAL_MS)),
-      Effect.asVoid,
-    );
+    const run = requesting
+      .withPermit(sendTyping)
+      .pipe(Effect.repeat(Schedule.fixed(TYPING_INDICATOR_PULSE_INTERVAL_MS)), Effect.asVoid);
 
     const activate = FiberHandle.run(handle, run, { onlyIfMissing: true }).pipe(Effect.asVoid);
 
-    const deactivate = FiberHandle.clear(handle);
+    const deactivate = requesting.withPermit(FiberHandle.clear(handle));
+
+    const settle = requesting.withPermit(Effect.void);
 
     return {
       activate,
       deactivate,
+      settle,
     };
   });

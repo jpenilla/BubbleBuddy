@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   createModels,
   fauxAssistantMessage,
@@ -193,6 +194,8 @@ const openConversation = Effect.fnUntraced(function* (options: {
   readonly keepRecentTokens?: number;
   /** What a `bash` call waits for before it finishes. */
   readonly bash?: () => Promise<void>;
+  /** What a `create_schedule` call waits for before it finishes. */
+  readonly createSchedule?: () => Promise<void>;
 }) {
   const faux = fauxProvider();
   const models = createModels();
@@ -208,7 +211,13 @@ const openConversation = Effect.fnUntraced(function* (options: {
         testTool("discord_send", () =>
           runTool(posting.executeOrdered?.(Posting.send({ content: TOOL_POST })) ?? Effect.void),
         ),
-        createScheduleTool,
+        {
+          ...createScheduleTool,
+          execute: async (...args: Parameters<typeof createScheduleTool.execute>) => {
+            await options.createSchedule?.();
+            return createScheduleTool.execute(...args);
+          },
+        },
       ],
     }),
   );
@@ -221,6 +230,7 @@ const openConversation = Effect.fnUntraced(function* (options: {
           registry,
           settings: {
             retry: { enabled: true, maxRetries: options.maxRetries, baseDelayMs: 1 },
+            afterFailedRun: "continue",
             compaction: {
               enabled: false,
               reserveTokens: 1000,
@@ -268,21 +278,21 @@ const showChannel = <A, E, R>(
   } = {},
 ) =>
   Effect.gen(function* () {
-    const feed = yield* ChannelFeed.create({ channel, showThinking, sessionName: "session" }).pipe(
-      Effect.provide(NodeCrypto.layerDigest),
-    );
     yield* Effect.scoped(
       Effect.gen(function* () {
-        yield* Effect.acquireRelease(
+        yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
-            conversation.posting.executeOrdered = feed.executeOrdered;
+            delete conversation.posting.executeOrdered;
           }),
-          () =>
-            Effect.sync(() => {
-              delete conversation.posting.executeOrdered;
-            }),
         );
-        yield* feed.show({ harness: conversation.harness, conversation: conversation.root });
+        const feed = yield* ChannelFeed.make({
+          channel,
+          harness: conversation.harness,
+          conversation: conversation.root,
+          showThinking,
+          sessionName: "session",
+        }).pipe(Effect.provide(NodeCrypto.layerDigest));
+        conversation.posting.executeOrdered = feed.executeOrdered;
         yield* during;
       }),
     );
@@ -293,9 +303,19 @@ describe("channel feed", () => {
   it.effect("edits one retry card through the attempts, then posts the answer", () =>
     Effect.gen(function* () {
       const conversation = yield* openConversation({ maxRetries: 3 });
+      const recording = recordingChannel();
       const shown = yield* showChannel(
         conversation,
-        conversation.converse([SERVICE_UNAVAILABLE, OVERLOADED, fauxAssistantMessage("All good")]),
+        conversation.converse([
+          SERVICE_UNAVAILABLE,
+          // Fails once the first retry's card is posted.
+          () =>
+            recording
+              .awaitShown((message) => embedOf(message) !== undefined)
+              .then(() => OVERLOADED),
+          fauxAssistantMessage("All good"),
+        ]),
+        { recording },
       );
 
       expect(shown).toHaveLength(2);
@@ -360,6 +380,29 @@ describe("channel feed", () => {
       expect(shown).toHaveLength(1);
       expect(embedOf(shown[0])?.color).toBe(EMBED_COLOR.danger);
       expect(embedOf(shown[0])?.description).toContain("503 Service Unavailable");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("reports a failed run, then answers what was sent during it", () =>
+    Effect.gen(function* () {
+      const conversation = yield* openConversation({ maxRetries: 0 });
+      const shown = yield* showChannel(
+        conversation,
+        conversation.converse([
+          async () => {
+            await conversation.root.submit(
+              { type: "input", content: "second", whenBusy: "steer" },
+              BACKGROUND_CONTEXT,
+            );
+            return SERVICE_UNAVAILABLE;
+          },
+          fauxAssistantMessage("Second answer"),
+        ]),
+      );
+
+      expect(shown).toHaveLength(2);
+      expect(embedOf(shown[0])?.description).toContain("503 Service Unavailable");
+      expect(latest(shown[1]).content).toBe("Second answer");
     }).pipe(Effect.scoped),
   );
 
@@ -460,7 +503,12 @@ describe("channel feed", () => {
 
   it.effect("shows a schedule's card, then what it scheduled", () =>
     Effect.gen(function* () {
-      const conversation = yield* openConversation({ maxRetries: 0 });
+      const recording = recordingChannel();
+      const conversation = yield* openConversation({
+        maxRetries: 0,
+        // Settles once its running card is posted.
+        createSchedule: () => recording.awaitShown(isComponentCard),
+      });
       const shown = yield* showChannel(
         conversation,
         conversation.converse([
@@ -469,6 +517,7 @@ describe("channel feed", () => {
           }),
           fauxAssistantMessage("Done"),
         ]),
+        { recording },
       );
 
       const [card] = shown.filter(isComponentCard);

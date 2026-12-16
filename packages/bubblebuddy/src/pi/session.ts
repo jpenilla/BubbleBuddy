@@ -56,6 +56,8 @@ export interface PiSession {
   readonly sessionName: string;
   readonly harness: Harness;
   readonly conversation: Conversation;
+  /** Whether the harness closed itself, as it does after a storage error: every operation on it fails from then on. */
+  readonly isClosed: Effect.Effect<boolean>;
   /**
    * Keep the channel session open until the conversation's work, background work included, is done; use after each
    * request for progress.
@@ -169,6 +171,8 @@ const openHarness = Effect.fnUntraced(function* (input: {
           settings: {
             steeringMode: "all",
             followUpMode: "all",
+            // Messages sent during a run that fails are answered by the next run.
+            afterFailedRun: "continue",
             ...(config.compaction === undefined ? {} : { compaction: config.compaction }),
           },
           onReport: ({ error, ...report }) =>
@@ -262,26 +266,6 @@ export const createPiSession = (
         }),
     });
 
-    const feed = yield* ChannelFeed.create({
-      channel: input.channel,
-      showThinking: input.showThinking,
-      sessionName: sessionFile.name,
-    });
-    const toolContextLayer = Layer.succeed(
-      DiscordToolContext,
-      DiscordToolContext.of({
-        channel: input.channel,
-        executeOrdered: feed.executeOrdered,
-      }),
-    );
-
-    const discordTools = yield* makeDiscordTools({
-      enableAgenticWorkspace: config.enableAgenticWorkspace,
-    }).pipe(
-      Effect.provide(toolContextLayer),
-      Effect.provideService(SessionContainer.Service, sessionContainer),
-    );
-
     const mcpTools = yield* Effect.forEach(
       Object.entries(config.mcpServers),
       ([name, server]) => loadMcpServerTools(name, server),
@@ -297,6 +281,45 @@ export const createPiSession = (
       : [];
 
     const registry = createRegistry();
+    const harness = yield* openHarness({ channelId: input.channel.id, sessionFile, registry });
+    const closed = yield* Effect.promise(() => harness.closed).pipe(Effect.forkScoped);
+
+    const root = yield* tryDurablePromise((context) => harness.root(context)).pipe(
+      initError("Failed to open conversation"),
+    );
+    yield* tryDurablePromise((context) =>
+      root.configure(
+        {
+          model: { provider: piContext.model.provider, modelId: piContext.model.id },
+          thinkingLevel: config.thinkingLevel,
+        },
+        context,
+      ),
+    ).pipe(initError("Failed to configure conversation"));
+
+    const feed = yield* ChannelFeed.make({
+      channel: input.channel,
+      harness,
+      conversation: root,
+      showThinking: input.showThinking,
+      sessionName: sessionFile.name,
+    }).pipe(initError("Failed to show the conversation in the channel"));
+    const toolContextLayer = Layer.succeed(
+      DiscordToolContext,
+      DiscordToolContext.of({
+        channel: input.channel,
+        executeOrdered: feed.executeOrdered,
+      }),
+    );
+
+    const discordTools = yield* makeDiscordTools({
+      enableAgenticWorkspace: config.enableAgenticWorkspace,
+    }).pipe(
+      Effect.provide(toolContextLayer),
+      Effect.provideService(SessionContainer.Service, sessionContainer),
+    );
+
+    // Installed into the open harness, as Discord tools post through the feed: stored work waits until it is asked to run.
     const extension = defineExtension({
       name: "bubblebuddy",
       tools: [...incusTools, ...discordTools, ...mcpTools],
@@ -322,25 +345,6 @@ export const createPiSession = (
       catch: (error) =>
         new PiSessionInitError({ message: "Failed to install extension", cause: error }),
     });
-
-    const harness = yield* openHarness({ channelId: input.channel.id, sessionFile, registry });
-
-    const root = yield* tryDurablePromise((context) => harness.root(context)).pipe(
-      initError("Failed to open conversation"),
-    );
-    yield* tryDurablePromise((context) =>
-      root.configure(
-        {
-          model: { provider: piContext.model.provider, modelId: piContext.model.id },
-          thinkingLevel: config.thinkingLevel,
-        },
-        context,
-      ),
-    ).pipe(initError("Failed to configure conversation"));
-
-    yield* feed
-      .show({ harness, conversation: root })
-      .pipe(initError("Failed to show the conversation in the channel"));
 
     // A run starts its background compaction in the same commit as other run work, so once the conversation is idle,
     // every background task the run started is live.
@@ -391,6 +395,7 @@ export const createPiSession = (
       sessionName: sessionFile.name,
       harness,
       conversation: root,
+      isClosed: Effect.sync(() => closed.pollUnsafe() !== undefined),
       retainUntilIdle,
     } satisfies PiSession;
   });

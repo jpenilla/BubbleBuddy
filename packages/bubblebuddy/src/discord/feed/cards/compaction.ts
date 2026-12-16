@@ -8,7 +8,6 @@ import { type CompactionProgress } from "../state.ts";
 const phaseColor = (phase: CompactionProgress["phase"]): number => {
   switch (phase) {
     case "running":
-    case "settling":
       return EMBED_COLOR.pending;
     case "success":
       return EMBED_COLOR.success;
@@ -21,7 +20,6 @@ const phaseColor = (phase: CompactionProgress["phase"]): number => {
 const formatBackgroundDescription = (status: CompactionProgress): string => {
   switch (status.phase) {
     case "running":
-    case "settling":
       return status.reason === "manual"
         ? "⏳ 🗜️ **Compacting context in the background**"
         : "⏳ 🗜️ **Auto-compacting context in the background**";
@@ -38,7 +36,6 @@ const formatDescription = (status: CompactionProgress): string => {
   if (status.background) return formatBackgroundDescription(status);
   switch (status.phase) {
     case "running":
-    case "settling":
       if (status.reason === "manual") {
         return "⏳ 🗜️ **Compacting context**";
       }

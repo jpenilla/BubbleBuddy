@@ -45,13 +45,7 @@ export type CompactionProgress = {
   reason: CompactionReason;
   /** Runs while the conversation keeps working, instead of holding it up. */
   background: boolean;
-} & (
-  | {
-      /** `settling`: the compaction left `pi.live`, and its outcome is being looked up; shows as running. */
-      phase: "running" | "settling" | "success" | "aborted";
-    }
-  | { phase: "error"; errorMessage: string }
-);
+} & ({ phase: "running" | "success" | "aborted" } | { phase: "error"; errorMessage: string });
 
 /** A one-off message: how a run ended, or that an answer was cut short. */
 export type Notice =
@@ -85,6 +79,11 @@ export type Item = {
   revision: number;
   /** The revision Discord shows; 0 before it is posted. */
   shown: number;
+  /**
+   * The revision in a card's first post, stored before posting it. Until `message` is recorded, that post may already be
+   * in the channel, and posting again may return it.
+   */
+  posted?: number;
   /** The posted card, for edits. */
   message?: Snowflake;
   view: ItemView;
@@ -96,8 +95,6 @@ export type FeedState = {
   cursor?: EntryId;
   /** The run being followed, identified by its first input. */
   run?: SubmissionId;
-  /** The generation that last answered: it is done retrying, whatever an older live state says. */
-  answered?: TaskId;
   /** The run whose failure was last reported; `pi.live` keeps a failure until the next run starts. */
   reportedFailure?: SubmissionId;
   /** The tools card that takes further grouped calls: the last item, until anything follows it in the channel. */
@@ -134,27 +131,30 @@ export const isFinal = (view: ItemView): boolean => {
     case "retry":
       return view.status.phase !== "retrying";
     case "compaction":
-      return view.status.phase !== "running" && view.status.phase !== "settling";
+      return view.status.phase !== "running";
   }
 };
 
 /** Whether Discord does not show an item's latest revision yet. */
 export const isPending = (item: Item) => item.shown < item.revision;
 
-/** Records that Discord shows `revision` of an item, in `message` if it is a card. */
+const patchItem = (state: FeedState, key: string, patch: Partial<Item>): FeedState => ({
+  ...state,
+  items: state.items.map((item) => (item.key === key ? { ...item, ...patch } : item)),
+});
+
+/** Records that `revision` of a card is about to be its first post. */
+export const markPosted = (state: FeedState, key: string, revision: number): FeedState =>
+  patchItem(state, key, { posted: revision });
+
+/** Records that Discord shows `revision` of an item, in `message` if it is a newly posted card. */
 export const markShown = (
   state: FeedState,
   key: string,
   revision: number,
-  message: Snowflake | undefined,
-): FeedState => ({
-  ...state,
-  items: state.items.map((item) =>
-    item.key === key
-      ? { ...item, shown: revision, ...(message === undefined ? {} : { message }) }
-      : item,
-  ),
-});
+  message?: Snowflake,
+): FeedState =>
+  patchItem(state, key, { shown: revision, ...(message === undefined ? {} : { message }) });
 
 /** Drops final items Discord already shows, except the open tools card. */
 export const prune = (state: FeedState): FeedState => {

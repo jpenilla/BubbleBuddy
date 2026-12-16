@@ -31,6 +31,13 @@ export const modelError = (errorMessage: string): EmbedBuilder =>
       truncate(`❌ **Model request failed**\n${errorMessage}`, DISCORD_EMBED_DESCRIPTION_LIMIT),
     );
 
+export const failed = (errorMessage: string): EmbedBuilder =>
+  new EmbedBuilder()
+    .setColor(EMBED_COLOR.danger)
+    .setDescription(
+      truncate(`❌ **Run failed**\n${errorMessage}`, DISCORD_EMBED_DESCRIPTION_LIMIT),
+    );
+
 export const truncated = (): EmbedBuilder =>
   new EmbedBuilder()
     .setColor(EMBED_COLOR.danger)

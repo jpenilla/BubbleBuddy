@@ -11,7 +11,7 @@ import {
   Tracer,
 } from "effect";
 
-import { createRunErrorEmbed } from "../discord/run-status-embed.ts";
+import { RunCard } from "../discord/feed/cards/run.ts";
 import { sendMessage } from "../discord/utils.ts";
 import { PiContext } from "../pi/context.ts";
 import { DurableError, tryDurablePromise } from "../pi/durable.ts";
@@ -106,6 +106,12 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
     );
     const piRef = yield* ScopedRef.make<PiSession | undefined>(() => undefined);
 
+    /** The open session, unless its harness closed itself: its file can be opened again. */
+    const usableSession = Effect.gen(function* () {
+      const pi = yield* ScopedRef.get(piRef);
+      return pi === undefined || (yield* pi.isClosed) ? undefined : pi;
+    });
+
     /** The conversation's unfinished tasks and submissions. */
     const inspectWork = (pi: PiSession) =>
       tryDurablePromise((context) => pi.harness.inspect(context)).pipe(
@@ -129,8 +135,10 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
     const openSession = Effect.fn("ChannelSession.openSession", { attributes })(function* (
       channel: GuildTextBasedChannel,
     ) {
-      const current = yield* ScopedRef.get(piRef);
+      const current = yield* usableSession;
       if (current !== undefined) return current;
+      // A session whose harness closed itself still holds its resources: release them before its file is reopened.
+      yield* ScopedRef.set(piRef, Effect.undefined);
 
       const activeSession = yield* Ref.get(activeSessionRef);
       yield* ScopedRef.set(
@@ -172,15 +180,13 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
     });
 
     /** Whether the channel has a session, open or stored. */
-    const hasSession = Effect.gen(function* () {
-      const current = yield* ScopedRef.get(piRef);
-      const activeSession = yield* Ref.get(activeSessionRef);
-      return current !== undefined || activeSession !== undefined;
-    });
+    const hasSession = Ref.get(activeSessionRef).pipe(
+      Effect.map((activeSession) => activeSession !== undefined),
+    );
 
     /** An open session needs no lock; opening one waits for other operations. */
     const getOrOpenSession = Effect.fnUntraced(function* (channel: GuildTextBasedChannel) {
-      const current = yield* ScopedRef.get(piRef);
+      const current = yield* usableSession;
       if (current !== undefined) return current;
       return yield* lock.withPermit(openSession(channel));
     });
@@ -200,7 +206,7 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
     const abort = Effect.fn("ChannelSession.abort", { attributes })(function* (
       channel: GuildTextBasedChannel,
     ) {
-      let pi = yield* ScopedRef.get(piRef);
+      let pi = yield* usableSession;
       if (pi === undefined) {
         // Startup may not have resumed the session's unfinished work yet. Opening does not start that work, so it is
         // aborted before it runs.
@@ -236,7 +242,7 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
         effect.pipe(
           Effect.tapError((error) =>
             sendMessage(activation.channel, {
-              embeds: [createRunErrorEmbed(describeActivationFailure(error.cause))],
+              embeds: [RunCard.failed(describeActivationFailure(error.cause))],
             }).pipe(Effect.ignore({ log: "Warn", message: "Failed to report activation failure" })),
           ),
         ),
@@ -274,7 +280,7 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
     const discard = lock
       .withPermitsIfAvailable(1)(
         Effect.gen(function* () {
-          const pi = yield* ScopedRef.get(piRef);
+          const pi = yield* usableSession;
           if (pi !== undefined) {
             if (yield* hasWork(pi)) return "rejected-busy" as const;
             // Background work belongs to the session being discarded.
@@ -293,7 +299,7 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
     const abortAndDiscard = lock
       .withPermit(
         Effect.gen(function* () {
-          const pi = yield* ScopedRef.get(piRef);
+          const pi = yield* usableSession;
           if (pi !== undefined) yield* abortAll(pi);
           yield* closeSession;
         }),

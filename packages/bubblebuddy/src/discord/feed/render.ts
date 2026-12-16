@@ -7,7 +7,6 @@ import {
 } from "discord.js";
 
 import { splitDiscordMessage, splitThinkingStatus } from "../response-formatting.ts";
-import { createRunErrorEmbed } from "../run-status-embed.ts";
 import { CompactionCard } from "./cards/compaction.ts";
 import { RunCard } from "./cards/run.ts";
 import { ScheduleCard } from "./cards/schedule.ts";
@@ -49,7 +48,7 @@ const noticeEmbed = (notice: Notice): EmbedBuilder => {
     case "failure":
       return notice.reason === "model_error"
         ? RunCard.modelError(notice.message)
-        : createRunErrorEmbed(notice.message);
+        : RunCard.failed(notice.message);
   }
 };
 

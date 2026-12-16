@@ -154,8 +154,8 @@ const finishRetry = (
 ) => finishRetryAt(next, findIndex(next, retryKey(generation)), phase, error);
 
 /**
- * Whether a message is an answer, as opposed to a failed or cut-off attempt, which a retry or the run's failure
- * reports.
+ * Whether a message is posted. A failed or aborted one is not, even if it has text: the channel only shows the retry or
+ * how the run ended.
  */
 const isAnswer = ({ stopReason }: AssistantMessage) =>
   stopReason === "stop" || stopReason === "length" || stopReason === "toolUse";
@@ -170,12 +170,14 @@ const projectAnswer = (
   const generation = entry.byTaskId;
   if (generation !== undefined) {
     finishRetry(next, generation, "success");
-    next.answered = generation;
   }
   const blocks = answerBlocks(message, options);
   if (blocks.length > 0) append(next, answerKey(entry.id), { type: "answer", blocks });
-  for (const block of message.content) {
-    if (block.type === "toolCall") projectToolCall(next, entry, block);
+  // Only then do the calls run: an answer cut short can hold calls too.
+  if (message.stopReason === "toolUse") {
+    for (const block of message.content) {
+      if (block.type === "toolCall") projectToolCall(next, entry, block);
+    }
   }
   if (message.stopReason === "length") {
     append(next, truncatedKey(entry.id), { type: "notice", notice: { type: "truncated" } });
@@ -310,8 +312,7 @@ const followRun = (next: FeedState, live: LiveState) => {
 /** Each generation, one per tool round, has its own attempts and retry card. */
 const projectRetry = (next: FeedState, live: LiveState, runGeneration: TaskId) => {
   const generation = live.generation;
-  // An answered generation is done retrying: its answer can come before the live state that retried.
-  if (generation?.retry === undefined || runGeneration === next.answered) return;
+  if (generation?.retry === undefined) return;
   const key = retryKey(runGeneration);
   const index = findIndex(next, key);
   const item = next.items[index];
@@ -337,15 +338,6 @@ const projectCompactions = (next: FeedState, live: LiveState) => {
       status: { phase: "running", reason: compaction.trigger, background: !compaction.blocking },
     });
   }
-  next.items = next.items.map((item) => {
-    const { view } = item;
-    // Not a new revision: a settling compaction shows as running.
-    return view.type === "compaction" &&
-      view.status.phase === "running" &&
-      !running.some(({ taskId }) => taskId === view.taskId)
-      ? { ...item, view: { ...view, status: { ...view.status, phase: "settling" } } }
-      : item;
-  });
 };
 
 /** The state for a channel attaching to `view` without a stored projection: history before it stays unposted. */
@@ -375,9 +367,6 @@ const applyEntries = (next: FeedState, entries: readonly EntryRecord[], options:
 };
 
 const applyLive = (next: FeedState, live: LiveState) => {
-  // Reported only from a revision that holds it: a run started by a later commit clears it, so if the watch folds both,
-  // the failure goes unreported, and its run just ends (`endRun`). Inputs queued during the failed run start in the
-  // failure's own commit and keep it; only a submission landing within the watch's lag loses it.
   const failure = live.runFailure;
   const failedRun = failure?.inputs[0];
   if (failure !== undefined && failedRun !== undefined && failedRun !== next.reportedFailure) {
@@ -388,17 +377,7 @@ const applyLive = (next: FeedState, live: LiveState) => {
   projectCompactions(next, live);
 };
 
-/**
- * Projects the entries after the cursor alone, for a reader outside the ordered revisions: their live state is
- * applied by `reduce`, so a newer live state is never overwritten by an older one.
- */
-export const reduceEntries = (
-  state: FeedState,
-  entries: readonly EntryRecord[],
-  options: Options,
-): FeedState => update(state, (next) => applyEntries(next, entries, options));
-
-/** Projects a revision of the conversation, in revision order: its entries after the cursor, then its live state. */
+/** Projects the next revision of the conversation: its entries after the cursor, then its live state. */
 export const reduce = (state: FeedState, view: ConversationView, options: Options): FeedState =>
   update(state, (next) => {
     applyEntries(next, view.entries, options);
@@ -429,6 +408,21 @@ const settledStatus = (
     case "orphaned":
       return { phase: "error", reason, background, errorMessage: outcome.reason };
   }
+};
+
+/** The compactions whose cards still show them running, though they left `pi.live`. */
+export const unsettledCompactions = (
+  state: FeedState,
+  view: ConversationView,
+): TaskId<CompactionResult>[] => {
+  const running = liveState(view)?.compactions ?? [];
+  return state.items.flatMap(({ view: card }) =>
+    card.type === "compaction" &&
+    card.status.phase === "running" &&
+    !running.some(({ taskId }) => taskId === card.taskId)
+      ? [card.taskId]
+      : [],
+  );
 };
 
 /** Settles a compaction that left `pi.live` with its task's outcome; `undefined` when it could not be read. */
