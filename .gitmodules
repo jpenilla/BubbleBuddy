@@ -30,11 +30,6 @@
 	path = .refs/pi
 	url = https://github.com/earendil-works/pi.git
 	shallow = true
-[submodule ".refs/t3code"]
-	path = .refs/t3code
-	url = https://github.com/pingdotgg/t3code.git
-	branch = main
-	shallow = true
 [submodule ".refs/mcp-typescript-sdk"]
 	path = .refs/mcp-typescript-sdk
 	url = https://github.com/modelcontextprotocol/typescript-sdk.git
