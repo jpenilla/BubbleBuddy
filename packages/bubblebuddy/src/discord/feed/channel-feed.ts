@@ -332,7 +332,6 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
         Effect.raceFirst(Deferred.await(withdrawn)),
         // A failed item is not retried: later items must not wait on it.
         Effect.catchCause((cause) => {
-          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
           const isDefect = Cause.hasDies(cause);
           const error = isDefect ? "Internal error." : failureReason(Cause.squash(cause));
           state = markFailed(state, key, revision, error);
