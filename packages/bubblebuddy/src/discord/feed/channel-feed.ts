@@ -468,4 +468,18 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
   yield* Queue.peek(revisions).pipe(Effect.andThen(project), Effect.forever, Effect.forkScoped);
 });
 
+/**
+ * Whether a feed that closed left something of the conversation to show, once its work has ended. A run or an item
+ * still stored means that the feed has not shown how it ended.
+ */
+export const hasUnshown = (harness: Harness, conversation: Conversation) =>
+  tryDurablePromise(async (context) => {
+    const state = await harness.snapshot(FeedDoc, conversation.id, context);
+    if (state === undefined) return false;
+    const { cursor, items, run } = state;
+    if (run !== undefined || items.length > 0) return true;
+    const newest = await conversation.entries({}, 1, undefined, context);
+    return newest.items.some(({ id }) => cursor === undefined || id > cursor);
+  });
+
 export * as ChannelFeed from "./channel-feed.ts";

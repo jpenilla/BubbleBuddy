@@ -28,7 +28,6 @@ import { AppHome } from "../config/env.ts";
 import { FileConfig, type McpServerConfigEntry } from "../config/file.ts";
 import { openAttachment } from "../discord/attachments.ts";
 import { ChannelFeed } from "../discord/feed/channel-feed.ts";
-import { FeedDoc, isPending } from "../discord/feed/state.ts";
 import { DiscordToolContext } from "../discord/tool-context.ts";
 import { makeDiscordTools } from "../discord/tools.ts";
 import { tryDiscordJsPromise } from "../discord/utils.ts";
@@ -336,15 +335,17 @@ export const createPiSession = (
 
     // Runs after the feed's final pass, which may show what is left, and before the harness closes.
     yield* Effect.addFinalizer(() =>
-      tryDurablePromise(async (context) => {
-        const { tasks, submissions } = await harness.inspect(context);
-        const feed = await harness.snapshot(FeedDoc, root.id, context);
-        return (
-          tasks.some(({ record }) => record.conversationId === root.id) ||
-          submissions.some(({ conversationId }) => conversationId === root.id) ||
-          (feed?.items.some(isPending) ?? false)
-        );
-      }).pipe(
+      tryDurablePromise((context) => harness.inspect(context)).pipe(
+        Effect.map(
+          ({ tasks, submissions }) =>
+            tasks.some(({ record }) => record.conversationId === root.id) ||
+            submissions.some(({ conversationId }) => conversationId === root.id),
+        ),
+        // Checked second: work that ends in between has stored its output by then.
+        Effect.filterOrElse(
+          (isWorking) => isWorking,
+          () => ChannelFeed.hasUnshown(harness, root),
+        ),
         Effect.flatMap(input.recordUnfinished),
         Effect.ignore({
           log: "Warn",

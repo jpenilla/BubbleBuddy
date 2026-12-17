@@ -321,6 +321,8 @@ const endRun = (next: FeedState, current: TaskId | undefined) => {
 const followRun = (next: FeedState, live: LiveState) => {
   const id = live.run?.inputs[0];
   if (next.run !== undefined && next.run !== id) endRun(next, live.run?.taskId);
+  // With no run, no more tool calls can join the open card.
+  if (live.run === undefined) closeGroup(next);
   if (live.run === undefined || id === undefined) return;
   next.run = id;
 };

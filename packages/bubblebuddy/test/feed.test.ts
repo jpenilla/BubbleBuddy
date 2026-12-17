@@ -808,7 +808,10 @@ describe("channel feed", () => {
         conversation,
         conversation.converse([toolRound("bash"), fauxAssistantMessage("First")]),
       );
+      const hasUnshown = ChannelFeed.hasUnshown(conversation.harness, conversation.root);
+      expect(yield* hasUnshown).toBe(false);
       yield* conversation.converse([fauxAssistantMessage("Second")]);
+      expect(yield* hasUnshown).toBe(true);
       const shown = yield* showChannel(conversation, Effect.void);
 
       expect(shown.map((message) => latest(message).content)).toEqual(["Second"]);
@@ -827,6 +830,29 @@ describe("channel feed", () => {
       const shown = yield* showChannel(conversation, Effect.void);
 
       expect(shown.map((message) => latest(message).content)).toEqual(answers);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("settles the card of a compaction that failed while it was detached", () =>
+    Effect.gen(function* () {
+      const conversation = yield* openConversation({ maxRetries: 0, keepRecentTokens: 1 });
+      yield* conversation.converse([fauxAssistantMessage("First")]);
+      const summary = Promise.withResolvers<typeof SERVICE_UNAVAILABLE>();
+      conversation.faux.setResponses([() => summary.promise]);
+      const compaction = yield* tryDurablePromise((context) =>
+        conversation.root.compact(undefined, context),
+      );
+      const recording = recordingChannel();
+      yield* showChannel(conversation, Effect.void, { recording });
+      summary.resolve(SERVICE_UNAVAILABLE);
+      yield* tryDurablePromise((context) => conversation.harness.waitForTask(compaction, context));
+      // It adds no entry to the conversation.
+      const hasUnshown = ChannelFeed.hasUnshown(conversation.harness, conversation.root);
+      expect(yield* hasUnshown).toBe(true);
+      const shown = yield* showChannel(conversation, Effect.void, { recording });
+
+      expect(shown.map((message) => embedOf(message)?.color)).toEqual([EMBED_COLOR.danger]);
+      expect(yield* hasUnshown).toBe(false);
     }).pipe(Effect.scoped),
   );
 
