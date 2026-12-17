@@ -268,9 +268,7 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
         })),
       );
 
-  /** Posts a message, which clears the typing indicator unless it overtakes a typing request. */
-  const post = (message: MessageCreateOptions) =>
-    Effect.andThen(typing.settle, sendMessage(channel, message));
+  const post = (message: MessageCreateOptions) => typing.endWith(sendMessage(channel, message));
 
   const postAll = Effect.fnUntraced(function* (
     key: string,

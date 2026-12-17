@@ -5,10 +5,13 @@ import { tryDiscordJsPromise } from "./utils.ts";
 
 export interface TypingIndicator {
   readonly activate: Effect.Effect<void>;
-  /** Stops the indicator, settled. */
+  /** Stops the indicator, without waiting for a request underway. */
   readonly deactivate: Effect.Effect<void>;
-  /** Waits for a request underway: a message that overtakes it would leave the indicator showing. */
-  readonly settle: Effect.Effect<void>;
+  /**
+   * Posts a message, which clears the indicator in Discord. Waits for a request underway first: a message that
+   * overtakes it would leave the indicator showing.
+   */
+  readonly endWith: <A, E, R>(post: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }
 
 interface CreateTypingIndicatorInput {
@@ -43,19 +46,30 @@ export const createTypingIndicator = (
       Effect.ignore(),
     );
 
+    // A request is not cut off: Discord may already have it.
     const run = requesting
-      .withPermit(sendTyping)
+      .withPermit(Effect.uninterruptible(sendTyping))
       .pipe(Effect.repeat(Schedule.fixed(TYPING_INDICATOR_PULSE_INTERVAL_MS)), Effect.asVoid);
 
-    const activate = FiberHandle.run(handle, run, { onlyIfMissing: true }).pipe(Effect.asVoid);
+    let isActive = false;
+    const activate = Effect.suspend(() => {
+      if (isActive) return Effect.void;
+      isActive = true;
+      return FiberHandle.run(handle, run).pipe(Effect.asVoid);
+    });
 
-    const deactivate = requesting.withPermit(FiberHandle.clear(handle));
+    // Replaces the running fiber, as clearing the handle would wait for it.
+    const deactivate = Effect.suspend(() => {
+      isActive = false;
+      return FiberHandle.run(handle, Effect.void).pipe(Effect.asVoid);
+    });
 
-    const settle = requesting.withPermit(Effect.void);
+    const endWith: TypingIndicator["endWith"] = (post) =>
+      requesting.withPermit(Effect.void).pipe(Effect.andThen(post), Effect.tap(deactivate));
 
     return {
       activate,
       deactivate,
-      settle,
+      endWith,
     };
   });
