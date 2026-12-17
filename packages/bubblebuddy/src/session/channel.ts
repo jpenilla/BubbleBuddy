@@ -159,11 +159,13 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
       Effect.map((activeSession) => activeSession !== undefined),
     );
 
-    /** An open session needs no lock; opening one waits for other operations. */
+    /** An open session needs no lock; opening one waits for other operations, and continues its unfinished work. */
     const getOrOpenSession = Effect.fnUntraced(function* (channel: GuildTextBasedChannel) {
       const current = yield* usableSession;
       if (current !== undefined) return current;
-      return yield* lock.withPermit(openSession(channel));
+      return yield* lock.withPermit(
+        openSession(channel).pipe(Effect.tap((pi) => pi.retainUntilIdle)),
+      );
     });
 
     /** Whether the conversation has live work that `abort` stops: everything but background tasks. */
