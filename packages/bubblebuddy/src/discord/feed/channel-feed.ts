@@ -335,11 +335,12 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
         Effect.raceFirst(Deferred.await(withdrawn)),
         // A failed item is not retried: later items must not wait on it.
         Effect.catchCause((cause) => {
-          const isDefect = Cause.hasDies(cause);
-          const error = isDefect ? "Internal error." : failureReason(Cause.squash(cause));
+          // Nothing should interrupt an item from within; a withdrawn one does not get here.
+          const isBug = Cause.hasDies(cause) || Cause.hasInterruptsOnly(cause);
+          const error = isBug ? "Internal error." : failureReason(Cause.squash(cause));
           state = markFailed(state, key, revision, error);
           // The call that asked for it reports the failure.
-          if (view.type === "request" && !isDefect) return Effect.void;
+          if (view.type === "request" && !isBug) return Effect.void;
           return Effect.logError("Failed to show channel feed item", cause).pipe(
             Effect.annotateLogs({ feedItem: key }),
           );
