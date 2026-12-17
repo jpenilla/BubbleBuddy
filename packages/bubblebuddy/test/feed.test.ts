@@ -21,7 +21,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { obj, str } from "@earendil-works/pi-schema";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import {
   type APIEmbed,
   type APIMessageTopLevelComponent,
@@ -944,6 +944,21 @@ describe("channel feed", () => {
       );
 
       expect(shown.filter(isNotice)).toHaveLength(1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not show the history after it first failed to attach", () =>
+    Effect.gen(function* () {
+      const conversation = yield* openConversation({ maxRetries: 0 });
+      yield* conversation.converse([fauxAssistantMessage("First")]);
+      vi.spyOn(conversation.harness, "observeConversation").mockRejectedValueOnce(
+        new Error("Closed"),
+      );
+      const failed = yield* Effect.exit(showChannel(conversation, Effect.void));
+      const shown = yield* showChannel(conversation, Effect.void);
+
+      expect(failed._tag).toBe("Failure");
+      expect(shown).toEqual([]);
     }).pipe(Effect.scoped),
   );
 

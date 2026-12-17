@@ -220,7 +220,8 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
     harness.snapshot(FeedDoc, conversation.id, context),
   );
   let state: FeedState = stored ?? { items: [] };
-  let persisted: FeedState | undefined = stored;
+  // Not stored until it changes: stored without a cursor, it would show the whole history on the next open.
+  let persisted = state;
 
   const persist = Effect.gen(function* () {
     state = prune(state);
