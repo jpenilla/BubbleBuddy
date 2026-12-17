@@ -1,13 +1,10 @@
 import { type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
-import { type GuildTextBasedChannel } from "discord.js";
 import { Effect } from "effect";
 
 import { AgentToolError, defineEffectTool } from "../../pi/effect-tool.ts";
 import { DISCORD_SAFE_MESSAGE_LIMIT } from "../../shared/constants.ts";
-import { listUsableStickers } from "../assets.ts";
 import { requestFromFeed, requestOutcome } from "../feed/requests.ts";
-import { DiscordToolContext } from "../tool-context.ts";
 
 const MAX_STICKERS = 3;
 const MAX_FILES = 10;
@@ -69,7 +66,6 @@ export const makeSendTool = Effect.fn("makeSendTool")(function* (options: {
     executionMode: "sequential",
     execute: (params, api) =>
       Effect.gen(function* () {
-        const context = yield* DiscordToolContext;
         const { content, replyTo, ping, stickerIds, terminate } = params;
         const outcome = yield* requestOutcome(api);
         if (outcome?.error !== undefined) {
@@ -116,34 +112,9 @@ export const makeSendTool = Effect.fn("makeSendTool")(function* (options: {
           type: "message",
           ...(content === undefined ? {} : { content }),
           ...(replyTo === undefined ? {} : { reply: { messageId: replyTo, ping: ping ?? true } }),
-          ...(stickerIds === undefined
-            ? {}
-            : { stickers: yield* resolveStickers(context, stickerIds) }),
+          ...(stickerIds === undefined ? {} : { stickers: stickerIds }),
           ...(filePaths === undefined ? {} : { files: filePaths }),
         });
       }),
   });
 });
-
-const resolveStickers = (
-  context: { channel: GuildTextBasedChannel },
-  stickerIds: readonly string[],
-) =>
-  Effect.gen(function* () {
-    const stickers = yield* listUsableStickers(context);
-    const resolved: string[] = [];
-    const missing: string[] = [];
-    for (const id of stickerIds) {
-      if (stickers.some(({ sticker }) => sticker.id === id)) {
-        resolved.push(id);
-      } else {
-        missing.push(id);
-      }
-    }
-    if (missing.length > 0) {
-      return yield* new AgentToolError({
-        message: `Sticker(s) not available here: ${missing.join(", ")}.`,
-      });
-    }
-    return resolved;
-  });

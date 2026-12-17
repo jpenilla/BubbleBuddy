@@ -14,6 +14,7 @@ import {
   type AttachmentPayload,
   type GuildTextBasedChannel,
   type MessageCreateOptions,
+  parseEmoji,
 } from "discord.js";
 import { Cause, Deferred, Effect, Queue, type Scope, Semaphore } from "effect";
 import { Digest } from "effect/crypto";
@@ -21,6 +22,7 @@ import { Base64Url } from "effect/encoding";
 
 import { tryDurablePromise } from "../../pi/durable.ts";
 import { AgentToolError } from "../../pi/effect-tool.ts";
+import { listUsableCustomEmojis, listUsableStickers } from "../assets.ts";
 import { createTypingIndicator } from "../typing-indicator.ts";
 import { DiscordJsError, editMessage, sendMessage, tryDiscordJsPromise } from "../utils.ts";
 import { attach, reduce, type Revision, settleCompaction, unsettledCompactions } from "./reduce.ts";
@@ -91,17 +93,41 @@ const addReactions = Effect.fn("ChannelFeed.addReactions")(function* (
   channel: GuildTextBasedChannel,
   { messageId, emojis }: ReactionsRequest,
 ) {
+  const customEmojiById = new Map(
+    listUsableCustomEmojis({ channel }).map((emoji) => [emoji.id, emoji]),
+  );
   const failures: string[] = [];
-  for (const emoji of emojis) {
+  for (const input of emojis) {
+    const parsed = parseEmoji(input.trim());
+    const emoji = parsed?.id
+      ? customEmojiById.get(parsed.id)?.identifier
+      : parsed?.name || undefined;
+    if (emoji === undefined) {
+      failures.push(`${input}: invalid or not available`);
+      continue;
+    }
     yield* tryDiscordJsPromise(() => channel.messages.react(messageId, emoji)).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
-          failures.push(`${emoji}: ${failureReason(error)}`);
+          failures.push(`${input}: ${failureReason(error)}`);
         }),
       ),
     );
   }
   if (failures.length > 0) return yield* new AgentToolError({ message: failures.join("\n") });
+});
+
+const requireUsableStickers = Effect.fnUntraced(function* (
+  channel: GuildTextBasedChannel,
+  stickerIds: readonly string[],
+) {
+  const usable = new Set((yield* listUsableStickers({ channel })).map(({ sticker }) => sticker.id));
+  const missing = stickerIds.filter((id) => !usable.has(id));
+  if (missing.length > 0) {
+    return yield* new AgentToolError({
+      message: `Sticker(s) not available here: ${missing.join(", ")}.`,
+    });
+  }
 });
 
 /** The transcript's entries after `cursor`, up to `last`. */
@@ -253,6 +279,7 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
 
   const carryOut = Effect.fnUntraced(function* (key: string, request: FeedRequest) {
     if (request.type === "reactions") return yield* addReactions(channel, request);
+    if (request.stickers !== undefined) yield* requireUsableStickers(channel, request.stickers);
     const files = yield* Effect.forEach(request.files ?? [], openFile);
     yield* postAll(key, renderMessage(request, files));
   }, Effect.scoped);

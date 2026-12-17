@@ -33,7 +33,6 @@ import { Deferred, Effect, Fiber, FileSystem } from "effect";
 
 import { ChannelFeed } from "../src/discord/feed/channel-feed.ts";
 import { FeedDoc, type FeedState, writeState } from "../src/discord/feed/state.ts";
-import { DiscordToolContext } from "../src/discord/tool-context.ts";
 import { reactTool } from "../src/discord/tools/react.ts";
 import { makeSendTool } from "../src/discord/tools/send.ts";
 import { EMBED_COLOR } from "../src/discord/utils.ts";
@@ -234,7 +233,7 @@ const openConversation = Effect.fnUntraced(function* (options: {
   const [send, react] = yield* Effect.all([
     makeSendTool({ enableAgenticWorkspace: true }),
     reactTool,
-  ]).pipe(Effect.provideService(DiscordToolContext, { channel: recordingChannel().channel }));
+  ]);
   registry.install(
     defineExtension({
       name: "test-tools",
