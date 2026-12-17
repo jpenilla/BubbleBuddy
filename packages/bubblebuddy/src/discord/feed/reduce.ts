@@ -30,6 +30,7 @@ import {
   liveState,
   requestKey,
   type RetryStatus,
+  type UnstartedCall,
   type ToolResult,
   type ToolRow,
 } from "./state.ts";
@@ -99,45 +100,54 @@ const answerBlocks = (message: AssistantMessage, { showThinking }: Options): Ans
     return [];
   });
 
-const addToolRow = (next: FeedState, entry: EntryId, row: ToolRow) => {
+/** How a call will show; `undefined` if it has no card or row. */
+const unstartedCall = (entry: EntryRecord, call: ToolCall): UnstartedCall | undefined => {
+  const callId = call.id;
+  const generation = entry.byTaskId;
+  const calledBy = generation === undefined ? {} : { generation };
+  if (ToolDisplay.isCardTool(call.name)) {
+    const args = copyJson(call.arguments, { omitUndefinedProperties: true });
+    return {
+      callId,
+      key: toolCardKey(entry.id, callId),
+      view: { type: "toolCard", toolName: call.name, callId, arguments: args, ...calledBy },
+    };
+  }
+  const display = ToolDisplay.forTool(call.name);
+  if (display.type !== "row") return undefined;
+  const description = display.describe?.(call.arguments);
+  const row: ToolRow = {
+    phase: "running",
+    callId,
+    toolName: call.name,
+    ...(description === undefined ? {} : { description }),
+    ...calledBy,
+  };
+  return { callId, key: toolGroupKey(entry.id, callId), view: { type: "toolGroup", rows: [row] } };
+};
+
+const showCall = (next: FeedState, { key, view }: UnstartedCall) => {
   const last = next.items.at(-1);
   if (
+    view.type === "toolGroup" &&
     last?.view.type === "toolGroup" &&
     last.key === next.openGroup &&
     last.view.rows.length < MAX_TOOLS_PER_GROUP
   ) {
-    revise(next, next.items.length - 1, { ...last.view, rows: [...last.view.rows, row] });
+    const rows = [...last.view.rows, ...view.rows];
+    revise(next, next.items.length - 1, { ...last.view, rows });
     return;
   }
-  const key = toolGroupKey(entry, row.callId);
-  append(next, key, { type: "toolGroup", rows: [row] });
-  next.openGroup = key;
+  append(next, key, view);
+  if (view.type === "toolGroup") next.openGroup = key;
 };
 
-const projectToolCall = (next: FeedState, entry: EntryRecord, call: ToolCall) => {
-  const generation = entry.byTaskId;
-  const calledBy = generation === undefined ? {} : { generation };
-  if (ToolDisplay.isCardTool(call.name)) {
-    const view: ItemView = {
-      type: "toolCard",
-      toolName: call.name,
-      callId: call.id,
-      arguments: copyJson(call.arguments, { omitUndefinedProperties: true }),
-      ...calledBy,
-    };
-    append(next, toolCardKey(entry.id, call.id), view);
-    return;
-  }
-  const display = ToolDisplay.forTool(call.name);
-  if (display.type !== "row") return;
-  const description = display.describe?.(call.arguments);
-  addToolRow(next, entry.id, {
-    phase: "running",
-    callId: call.id,
-    toolName: call.name,
-    ...(description === undefined ? {} : { description }),
-    ...calledBy,
-  });
+/** Shows a call that started, and any before it: they start in order. Does nothing if it is shown already. */
+const startCall = (next: FeedState, callId: string) => {
+  const { unstarted = [] } = next;
+  const count = unstarted.findIndex((call) => call.callId === callId) + 1;
+  for (const call of unstarted.slice(0, count)) showCall(next, call);
+  next.unstarted = unstarted.slice(count);
 };
 
 /** Finishes the retry card at `index`, keeping the attempt it last showed, with `error` appended. */
@@ -183,11 +193,10 @@ const projectAnswer = (
   const blocks = answerBlocks(message, options);
   if (blocks.length > 0) append(next, answerKey(entry.id), { type: "answer", blocks });
   // Only then do the calls run: an answer cut short can hold calls too.
-  if (message.stopReason === "toolUse") {
-    for (const block of message.content) {
-      if (block.type === "toolCall") projectToolCall(next, entry, block);
-    }
-  }
+  const content = message.stopReason === "toolUse" ? message.content : [];
+  next.unstarted = content.flatMap((block) =>
+    block.type === "toolCall" ? (unstartedCall(entry, block) ?? []) : [],
+  );
   if (message.stopReason === "length") {
     append(next, truncatedKey(entry.id), { type: "notice", notice: { type: "truncated" } });
   }
@@ -201,6 +210,8 @@ const isUnsettledCall = (callId: string) => (row: ToolRow) =>
  * unsettled call with the ID is the one: some providers reuse call IDs across rounds.
  */
 const settleToolCall = (next: FeedState, message: ToolResultMessage) => {
+  // It may have started and ended while the feed was not running, or ended without starting, as when aborted.
+  startCall(next, message.toolCallId);
   const unsettled = isUnsettledCall(message.toolCallId);
   const index = next.items.findLastIndex(
     ({ view }) =>
@@ -332,6 +343,13 @@ const projectRetry = (next: FeedState, live: LiveState, runGeneration: TaskId) =
   else if (!isDeepStrictEqual(card.status, status)) revise(next, index, { type: "retry", status });
 };
 
+/** pi starts calls together, or one at a time if one of them asks for that; each has a task once started. */
+const projectStartedCalls = (next: FeedState, live: LiveState) => {
+  for (const { callId, taskId } of live.tools ?? []) {
+    if (taskId !== undefined) startCall(next, callId);
+  }
+};
+
 const projectCompactions = (next: FeedState, live: LiveState) => {
   const running = live.compactions ?? [];
   for (const compaction of running) {
@@ -394,6 +412,7 @@ const applyLive = (next: FeedState, live: LiveState, requests: Requests) => {
   }
   followRun(next, live);
   if (next.run !== undefined && live.run !== undefined) projectRetry(next, live, live.run.taskId);
+  projectStartedCalls(next, live);
   projectCompactions(next, live);
   projectRequests(next, live, requests);
 };

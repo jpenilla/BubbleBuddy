@@ -77,6 +77,14 @@ export type ItemView =
   | { type: "retry"; status: RetryStatus }
   | { type: "compaction"; taskId: TaskId<CompactionResult>; status: CompactionProgress };
 
+/** A call that will show on its own card, or as a row of a tools card. */
+export type UnstartedCall = {
+  callId: string;
+  /** The key of the item it starts, unless its row joins the open tools card. */
+  key: string;
+  view: Extract<ItemView, { type: "toolGroup" | "toolCard" }>;
+};
+
 /** One message, or run of messages, the channel shows for the conversation. */
 export type Item = {
   /** Identifies what the item shows across revisions, restarts, and Discord nonces. */
@@ -105,6 +113,8 @@ export type FeedState = {
   run?: SubmissionId;
   /** The run whose failure was last reported; `pi.live` keeps a failure until the next run starts. */
   reportedFailure?: SubmissionId;
+  /** The last answer's calls yet to start, in call order; each shows once it does. */
+  unstarted?: UnstartedCall[];
   /** The tools card that takes further grouped calls: the last item, until anything follows it in the channel. */
   openGroup?: string;
   /** Items still to post or edit, in channel order. */

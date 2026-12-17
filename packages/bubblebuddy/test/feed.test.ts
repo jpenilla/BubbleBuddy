@@ -487,14 +487,15 @@ describe("channel feed", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("starts a new tools card below a tool's own post", () =>
+  it.effect("shows a tool's own post between the calls before and after it", () =>
     Effect.gen(function* () {
       const conversation = yield* openConversation({ maxRetries: 3 });
       const shown = yield* showChannel(
         conversation,
         conversation.converse([
-          fauxAssistantMessage([sendCall, fauxToolCall("bash", {})], { stopReason: "toolUse" }),
-          toolRound("bash"),
+          fauxAssistantMessage([fauxToolCall("bash", {}), sendCall, fauxToolCall("bash", {})], {
+            stopReason: "toolUse",
+          }),
           fauxAssistantMessage("Done"),
         ]),
       );
@@ -604,7 +605,7 @@ describe("channel feed", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer)),
   );
 
-  it.effect("adds reactions in order below earlier text, and tells the model which failed", () =>
+  it.effect("adds reactions in order, and tells the model which failed", () =>
     Effect.gen(function* () {
       const recording = recordingChannel();
       const conversation = yield* openConversation({ maxRetries: 0 });
@@ -615,13 +616,20 @@ describe("channel feed", () => {
         conversation,
         conversation.converse([
           fauxAssistantMessage(
-            [fauxText("Vote"), call("1️⃣", "🎉"), call("<:wave:12345678901234567>")],
+            [
+              fauxText("Vote"),
+              call("1️⃣", "🎉"),
+              call("<:wave:12345678901234567>"),
+              fauxToolCall("bash", {}),
+              call("👍"),
+              fauxToolCall("bash", {}),
+            ],
             {
               stopReason: "toolUse",
             },
           ),
           ({ messages }) => {
-            results = messages.slice(-2);
+            results = messages.slice(-5);
             return fauxAssistantMessage("Done");
           },
         ]),
@@ -631,7 +639,10 @@ describe("channel feed", () => {
       expect(recording.reactions).toEqual([
         { emoji: "1️⃣", below: 1 },
         { emoji: "wave:12345678901234567", below: 1 },
+        { emoji: "👍", below: 2 },
       ]);
+      // The text, one tools card for both calls, and the answer.
+      expect(recording.shown).toHaveLength(3);
       expect(JSON.stringify(results)).toContain("🎉: Reaction blocked");
     }).pipe(Effect.scoped),
   );
