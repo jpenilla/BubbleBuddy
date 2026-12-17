@@ -28,6 +28,7 @@ import { AppHome } from "../config/env.ts";
 import { FileConfig, type McpServerConfigEntry } from "../config/file.ts";
 import { openAttachment } from "../discord/attachments.ts";
 import { ChannelFeed } from "../discord/feed/channel-feed.ts";
+import { FeedDoc, isPending } from "../discord/feed/state.ts";
 import { DiscordToolContext } from "../discord/tool-context.ts";
 import { makeDiscordTools } from "../discord/tools.ts";
 import { tryDiscordJsPromise } from "../discord/utils.ts";
@@ -72,6 +73,8 @@ export interface CreatePiSessionInput {
   readonly showThinking: Effect.Effect<boolean>;
   /** Keeps the channel session open. */
   readonly retainChannelSession: Effect.Effect<void, never, Scope.Scope>;
+  /** Records, as the session closes, whether it leaves work to resume: the conversation's, or output yet to show. */
+  readonly recordUnfinished: (unfinished: boolean) => Effect.Effect<void, Error>;
 }
 
 export class PiSessionInitError extends Schema.TaggedError<
@@ -331,6 +334,24 @@ export const createPiSession = (
       ),
     ).pipe(initError("Failed to configure conversation"));
 
+    // Runs after the feed's final pass, which may show what is left, and before the harness closes.
+    yield* Effect.addFinalizer(() =>
+      tryDurablePromise(async (context) => {
+        const { tasks, submissions } = await harness.inspect(context);
+        const feed = await harness.snapshot(FeedDoc, root.id, context);
+        return (
+          tasks.some(({ record }) => record.conversationId === root.id) ||
+          submissions.some(({ conversationId }) => conversationId === root.id) ||
+          (feed?.items.some(isPending) ?? false)
+        );
+      }).pipe(
+        Effect.flatMap(input.recordUnfinished),
+        Effect.ignore({
+          log: "Warn",
+          message: "Failed to record whether the session has unfinished work",
+        }),
+      ),
+    );
     yield* ChannelFeed.make({
       channel: input.channel,
       harness,

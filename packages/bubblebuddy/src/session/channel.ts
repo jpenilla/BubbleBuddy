@@ -112,20 +112,6 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
       return pi === undefined || (yield* pi.isClosed) ? undefined : pi;
     });
 
-    /** The conversation's unfinished tasks and submissions. */
-    const inspectWork = (pi: PiSession) =>
-      tryDurablePromise((context) => pi.harness.inspect(context)).pipe(
-        Effect.map((inspection) => ({
-          tasks: inspection.tasks.filter(
-            ({ record }) => record.conversationId === pi.conversation.id,
-          ),
-          submissions: inspection.submissions.filter(
-            (submission) => submission.conversationId === pi.conversation.id,
-          ),
-        })),
-        mapToChannelSessionError,
-      );
-
     const closeSession = Effect.gen(function* () {
       yield* ScopedRef.set(piRef, Effect.undefined);
       yield* repository.clearActiveSession(input.channelId).pipe(mapToChannelSessionError);
@@ -149,6 +135,7 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
             activeSession,
             showThinking: settings.getShowThinking,
             retainChannelSession: input.retain,
+            recordUnfinished: (unfinished) => repository.setResume(input.channelId, unfinished),
           });
           if (pi.sessionName !== activeSession) {
             yield* repository.setActiveSession(input.channelId, pi.sessionName);
@@ -157,18 +144,6 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
           // Marked before any new work is admitted, and cleared only by a close that leaves no unfinished work, so a
           // crash keeps it.
           yield* repository.setResume(input.channelId, true);
-          // Runs before the harness closes.
-          yield* Effect.addFinalizer(() =>
-            inspectWork(pi).pipe(
-              Effect.flatMap(({ tasks, submissions }) =>
-                repository.setResume(input.channelId, tasks.length > 0 || submissions.length > 0),
-              ),
-              Effect.ignore({
-                log: "Warn",
-                message: "Failed to record whether the session has unfinished work",
-              }),
-            ),
-          );
           return pi;
         }),
       ).pipe(Effect.provide(piServices), mapToChannelSessionError);
@@ -193,8 +168,13 @@ export const createChannelSession = (input: CreateChannelSessionInput) =>
 
     /** Whether the conversation has live work that `abort` stops: everything but background tasks. */
     const hasWork = (pi: PiSession) =>
-      inspectWork(pi).pipe(
-        Effect.map(({ tasks }) => tasks.some(({ record }) => !record.background)),
+      tryDurablePromise((context) => pi.harness.inspect(context)).pipe(
+        Effect.map(({ tasks }) =>
+          tasks.some(
+            ({ record }) => record.conversationId === pi.conversation.id && !record.background,
+          ),
+        ),
+        mapToChannelSessionError,
       );
 
     /** Withdraw queued input and stop all work, background work included, before the session closes. */
