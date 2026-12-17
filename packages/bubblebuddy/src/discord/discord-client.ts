@@ -27,6 +27,7 @@ export const layer = (discordToken: Redacted.Redacted<string>) =>
         Effect.sync(() => new Client({ intents: INTENTS })),
         (client) =>
           Effect.tryPromise(() => client.destroy()).pipe(
+            Effect.timeout("3 seconds"),
             Effect.ignore({ log: "Warn", message: "Discord client destruction failed" }),
           ),
       );
