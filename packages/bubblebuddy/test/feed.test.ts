@@ -923,6 +923,30 @@ describe("channel feed", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("says that a run was cut off when the session cannot be saved", () =>
+    Effect.gen(function* () {
+      const storage = new MemoryStorage();
+      const bash = async () => {
+        storage.commit = () => Promise.reject(new Error("Disk full"));
+      };
+      const conversation = yield* openConversation({ maxRetries: 0, bash, storage });
+      const recording = recordingChannel();
+      const isNotice = (message: Shown) => embedOf(message) !== undefined;
+      const shown = yield* showChannel(
+        conversation,
+        conversation
+          .converse([toolRound("bash")])
+          .pipe(
+            Effect.ignore,
+            Effect.andThen(Effect.promise(() => recording.awaitShown(isNotice))),
+          ),
+        { recording },
+      );
+
+      expect(shown.filter(isNotice)).toHaveLength(1);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("does not report a failure from before the channel first attached", () =>
     Effect.gen(function* () {
       const conversation = yield* openConversation({ maxRetries: 0 });

@@ -16,7 +16,7 @@ import {
   type MessageCreateOptions,
   parseEmoji,
 } from "discord.js";
-import { Cause, Deferred, Effect, Queue, type Scope, Semaphore } from "effect";
+import { Cause, Deferred, Effect, Fiber, Queue, type Scope, Semaphore } from "effect";
 import { Digest } from "effect/crypto";
 import { Base64Url } from "effect/encoding";
 
@@ -25,6 +25,7 @@ import { AgentToolError } from "../../pi/effect-tool.ts";
 import { listUsableCustomEmojis, listUsableStickers } from "../assets.ts";
 import { createTypingIndicator } from "../typing-indicator.ts";
 import { DiscordJsError, editMessage, sendMessage, tryDiscordJsPromise } from "../utils.ts";
+import { RunCard } from "./cards/run.ts";
 import { attach, reduce, type Revision, settleCompaction, unsettledCompactions } from "./reduce.ts";
 import { renderCard, renderMessage, renderPosts } from "./render.ts";
 import {
@@ -199,11 +200,14 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
   const digest = yield* Digest.Digest;
   const lane = yield* Semaphore.make(1);
   const typing = yield* createTypingIndicator({ channel });
+  const closed = yield* Effect.promise(() => harness.closed).pipe(Effect.forkScoped);
   let current: ConversationView | undefined;
   /** Typing shows from when the model starts writing a message until the channel has it. */
   const updateTyping = Effect.suspend(() => {
     if (current === undefined) return Effect.void;
-    return isWriting(current) || isPosting(state, current) ? typing.activate : typing.deactivate;
+    const isTyping =
+      closed.pollUnsafe() === undefined && (isWriting(current) || isPosting(state, current));
+    return isTyping ? typing.activate : typing.deactivate;
   });
   /** The item being shown, and how to stop once nothing wants it any more. */
   let showing: { readonly key: string; readonly withdrawn: Deferred.Deferred<void> } | undefined;
@@ -466,6 +470,18 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
   // What the last run stored without showing, such as when its final pass timed out.
   if (state.items.some(isPending)) yield* requestPass;
   yield* Queue.peek(revisions).pipe(Effect.andThen(project), Effect.forever, Effect.forkScoped);
+  // A harness closes itself after a storage error, which cuts off its run until the session is opened again.
+  yield* Effect.gen(function* () {
+    const end = yield* Fiber.join(closed);
+    yield* updateTyping;
+    const run = current === undefined ? undefined : liveState(current)?.run;
+    if (end.kind !== "failed" || run === undefined) return;
+    // Not an item of the feed, which can no longer be stored, but posted after those it still shows.
+    yield* lane.withPermit(post({ embeds: [RunCard.failed("The session could not be saved.")] }));
+  }).pipe(
+    Effect.ignore({ log: "Warn", message: "Failed to report a closed session" }),
+    Effect.forkScoped,
+  );
 });
 
 /**
