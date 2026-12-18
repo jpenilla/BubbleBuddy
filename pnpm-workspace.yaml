@@ -23,7 +23,7 @@ catalog:
   "@effect/vitest": 4.2.1
   typescript: ^7.0.2
   "@types/node": ^26.6.12
-  oxfmt: ^0.82.0
+  oxfmt: ^0.83.0
   oxlint: 1.97.0
   vitest: ^5.1.2
   "@modelcontextprotocol/client": ^2.5.0
