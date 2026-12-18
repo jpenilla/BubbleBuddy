@@ -8,8 +8,8 @@ export interface TypingIndicator {
   /** Stops the indicator, without waiting for a request underway. */
   readonly deactivate: Effect.Effect<void>;
   /**
-   * Posts a message, which clears the indicator in Discord. Waits for a request underway first: a message that
-   * overtakes it would leave the indicator showing.
+   * Posts a message, which clears the indicator in Discord. No request is made meanwhile, and one underway is
+   * waited for first: a request that reaches Discord after the message would leave the indicator showing.
    */
   readonly endWith: <A, E, R>(post: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }
@@ -65,7 +65,7 @@ export const createTypingIndicator = (
     });
 
     const endWith: TypingIndicator["endWith"] = (post) =>
-      requesting.withPermit(Effect.void).pipe(Effect.andThen(post), Effect.tap(deactivate));
+      requesting.withPermit(Effect.tap(post, () => deactivate));
 
     return {
       activate,
