@@ -354,6 +354,8 @@ export const make = Effect.fn("ChannelFeed.make")(function* ({
   }).pipe(
     // Interrupted too: what it showed is not posted again.
     Effect.ensuring(store),
+    // A bug outside an item must not end the loop that runs the passes.
+    Effect.catchCause((cause) => Effect.logError("Failed to show the channel feed", cause)),
     // Its own trace, as the session outlives the one that opened it.
     Effect.withSpan("ChannelFeed.pass", { root: true }),
     (pass) => lane.withPermit(pass),
