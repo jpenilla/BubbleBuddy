@@ -1,18 +1,15 @@
-import { parseEmoji } from "discord.js";
-import { Effect, Result } from "effect";
-import { Type } from "typebox";
+import { arr, bool, obj, str } from "@earendil-works/pi-schema";
+import { Effect } from "effect";
 
 import { AgentToolError, defineEffectTool } from "../../pi/effect-tool.ts";
-import { listUsableCustomEmojis } from "../assets.ts";
-import { DiscordToolContext } from "../tool-context.ts";
-import { tryDiscordJsPromise } from "../utils.ts";
+import { requestFromFeed, requestOutcome } from "../feed/requests.ts";
 
 export const reactTool = defineEffectTool({
   name: "discord_react",
   description: "React to a message in the current channel.",
-  parameters: Type.Object({
-    emojis: Type.Array(
-      Type.String({
+  parameters: obj({
+    emojis: arr(
+      str({
         description: "Unicode emoji or custom emoji in exact <:name:id> or <a:name:id> syntax",
       }),
       {
@@ -20,50 +17,29 @@ export const reactTool = defineEffectTool({
         uniqueItems: true,
       },
     ),
-    messageId: Type.String({ description: "Message ID" }),
-    terminate: Type.Boolean({
+    messageId: str({ description: "Message ID" }),
+    terminate: bool({
       description: "End the turn after these reactions succeed.",
     }),
   }),
-  replay: "unsafe",
-  execute: (params) =>
+  replay: "safe",
+  // Reactions show in the order they are added, also across calls.
+  executionMode: "sequential",
+  execute: (params, api) =>
     Effect.gen(function* () {
-      const context = yield* DiscordToolContext;
-      const targetMessage = yield* tryDiscordJsPromise(() =>
-        context.channel.messages.fetch(params.messageId),
-      );
-      const customEmojiById = new Map(
-        listUsableCustomEmojis(context).map((emoji) => [emoji.id, emoji]),
-      );
-      const failures: string[] = [];
-
-      for (const input of params.emojis) {
-        const parsed = parseEmoji(input.trim());
-        const emoji = parsed?.id
-          ? customEmojiById.get(parsed.id)?.identifier
-          : parsed?.name || undefined;
-        if (emoji === undefined) {
-          failures.push(`${input}: invalid or not available`);
-          continue;
-        }
-
-        const result = yield* context
-          .executeOrdered(tryDiscordJsPromise(() => targetMessage.react(emoji)))
-          .pipe(Effect.result);
-        if (Result.isFailure(result)) {
-          const raw = result.failure.cause;
-          failures.push(`${emoji}: ${raw instanceof Error ? raw.message : String(raw)}`);
-        }
+      const { messageId, emojis, terminate } = params;
+      const outcome = yield* requestOutcome(api);
+      if (outcome === undefined) {
+        return yield* requestFromFeed(api, { type: "reactions", messageId, emojis });
       }
-
-      if (failures.length > 0) {
+      if (outcome.error !== undefined) {
         return yield* new AgentToolError({
-          message: `Failed to add reactions:\n${failures.join("\n")}`,
+          message: `Failed to add reactions:\n${outcome.error}`,
         });
       }
       return {
         output: [{ type: "text", text: "Reactions added." }],
-        control: { terminate: params.terminate ? true : undefined },
+        control: { terminate: terminate ? true : undefined },
       };
     }),
 });

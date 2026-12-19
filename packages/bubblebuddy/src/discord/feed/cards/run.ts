@@ -1,14 +1,10 @@
+import { DEFAULT_RETRY_POLICY } from "@earendil-works/pi-durable";
 import { EmbedBuilder } from "discord.js";
 
-import { DISCORD_EMBED_DESCRIPTION_LIMIT } from "../shared/constants.ts";
-import { collapseWhitespace, truncate } from "../shared/text.ts";
-import { EMBED_COLOR } from "./utils.ts";
-
-/** `errors`: each failed attempt's error, oldest first. */
-export type RetryStatus = { readonly attempt: number; readonly errors: readonly string[] } & (
-  | { readonly phase: "retrying"; readonly maxAttempts: number }
-  | { readonly phase: "success" | "failure" | "aborted" }
-);
+import { DISCORD_EMBED_DESCRIPTION_LIMIT } from "../../../shared/constants.ts";
+import { collapseWhitespace, truncate } from "../../../shared/text.ts";
+import { EMBED_COLOR } from "../../utils.ts";
+import { type RetryStatus } from "../state.ts";
 
 const RETRY_ERROR_PREFIX = "\n- ";
 
@@ -25,24 +21,24 @@ const formatRetryCard = (header: string, errors: readonly string[]): string => {
 
 const formatAttempts = (attempt: number): string => `${attempt} attempt${attempt === 1 ? "" : "s"}`;
 
-export const createRunAbortedEmbed = (): EmbedBuilder =>
+export const aborted = (): EmbedBuilder =>
   new EmbedBuilder().setColor(EMBED_COLOR.danger).setDescription("🛑 **Run aborted**");
 
-export const createRunErrorEmbed = (errorMessage: string): EmbedBuilder =>
-  new EmbedBuilder()
-    .setColor(EMBED_COLOR.danger)
-    .setDescription(
-      truncate(`❌ **Run failed**\n${errorMessage}`, DISCORD_EMBED_DESCRIPTION_LIMIT),
-    );
-
-export const createModelRequestErrorEmbed = (errorMessage: string): EmbedBuilder =>
+export const modelError = (errorMessage: string): EmbedBuilder =>
   new EmbedBuilder()
     .setColor(EMBED_COLOR.danger)
     .setDescription(
       truncate(`❌ **Model request failed**\n${errorMessage}`, DISCORD_EMBED_DESCRIPTION_LIMIT),
     );
 
-export const createResponseTruncatedEmbed = (): EmbedBuilder =>
+export const failed = (errorMessage: string): EmbedBuilder =>
+  new EmbedBuilder()
+    .setColor(EMBED_COLOR.danger)
+    .setDescription(
+      truncate(`❌ **Run failed**\n${errorMessage}`, DISCORD_EMBED_DESCRIPTION_LIMIT),
+    );
+
+export const truncated = (): EmbedBuilder =>
   new EmbedBuilder()
     .setColor(EMBED_COLOR.danger)
     .setDescription("❌ **Response was truncated before completion.**");
@@ -50,7 +46,10 @@ export const createResponseTruncatedEmbed = (): EmbedBuilder =>
 const retryCardHeader = (status: RetryStatus): readonly [number, string] => {
   switch (status.phase) {
     case "retrying":
-      return [EMBED_COLOR.pending, `🔄 **Retrying** (${status.attempt}/${status.maxAttempts})...`];
+      return [
+        EMBED_COLOR.pending,
+        `🔄 **Retrying** (${status.attempt}/${DEFAULT_RETRY_POLICY.maxRetries})...`,
+      ];
     case "success":
       return [
         EMBED_COLOR.success,
@@ -63,7 +62,9 @@ const retryCardHeader = (status: RetryStatus): readonly [number, string] => {
   }
 };
 
-export const createRetryStatusEmbed = (status: RetryStatus): EmbedBuilder => {
+export const retry = (status: RetryStatus): EmbedBuilder => {
   const [color, header] = retryCardHeader(status);
   return new EmbedBuilder().setColor(color).setDescription(formatRetryCard(header, status.errors));
 };
+
+export * as RunCard from "./run.ts";

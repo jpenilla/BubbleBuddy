@@ -20,13 +20,14 @@ import {
   Schema,
   Scope,
 } from "effect";
-import { SecureRandom } from "effect/crypto";
+import { type Digest, SecureRandom } from "effect/crypto";
 import { type HttpClient } from "effect/http";
 import { GuestPath, IncusClient } from "incus-api";
 
 import { AppHome } from "../config/env.ts";
 import { FileConfig, type McpServerConfigEntry } from "../config/file.ts";
-import { type OutputPump } from "../discord/output-pump.ts";
+import { openAttachment } from "../discord/attachments.ts";
+import { ChannelFeed } from "../discord/feed/channel-feed.ts";
 import { DiscordToolContext } from "../discord/tool-context.ts";
 import { makeDiscordTools } from "../discord/tools.ts";
 import { tryDiscordJsPromise } from "../discord/utils.ts";
@@ -40,7 +41,6 @@ import { channelHostSessionsDir, createChannelMountedWorkspace } from "../shared
 import { PiContext } from "./context.ts";
 import { tryDurablePromise } from "./durable.ts";
 import { createIncusTools } from "./incus-tools.ts";
-import { type SessionEvent, watchSessionEvents } from "./session-events.ts";
 import {
   importLegacySession,
   LEGACY_SESSION_FILE_EXTENSION,
@@ -57,6 +57,8 @@ export interface PiSession {
   readonly sessionName: string;
   readonly harness: Harness;
   readonly conversation: Conversation;
+  /** Whether the harness closed itself, as it does after a storage error: every operation on it fails from then on. */
+  readonly isClosed: Effect.Effect<boolean>;
   /**
    * Keep the channel session open until the conversation's work, background work included, is done; use after each
    * request for progress.
@@ -67,10 +69,11 @@ export interface PiSession {
 export interface CreatePiSessionInput {
   readonly channel: GuildTextBasedChannel;
   readonly activeSession?: string;
-  readonly pump: OutputPump.Interface;
-  readonly handleSessionEvent: (event: SessionEvent) => Effect.Effect<void>;
+  readonly showThinking: Effect.Effect<boolean>;
   /** Keeps the channel session open. */
   readonly retainChannelSession: Effect.Effect<void, never, Scope.Scope>;
+  /** Records, as the session closes, whether it leaves work to resume: the conversation's, or output yet to show. */
+  readonly recordUnfinished: (unfinished: boolean) => Effect.Effect<void, Error>;
 }
 
 export class PiSessionInitError extends Schema.TaggedError<
@@ -83,6 +86,7 @@ export class PiSessionInitError extends Schema.TaggedError<
 
 export type PiSessionServices =
   | SecureRandom.SecureRandom
+  | Digest.Digest
   | Schedules.Service
   | FileConfig
   | FileSystem.FileSystem
@@ -170,12 +174,14 @@ const openHarness = Effect.fnUntraced(function* (input: {
           settings: {
             steeringMode: "all",
             followUpMode: "all",
+            // Messages sent during a run that fails are answered by the next run.
+            afterFailedRun: "continue",
             ...(config.compaction === undefined ? {} : { compaction: config.compaction }),
           },
-          onReport: (error, info) =>
+          onReport: ({ error, ...report }) =>
             runFork(
               Effect.logWarning("pi-durable report", error).pipe(
-                Effect.annotateLogs({ channelId: input.channelId, report: info }),
+                Effect.annotateLogs({ channelId: input.channelId, report }),
               ),
             ),
         },
@@ -263,18 +269,10 @@ export const createPiSession = (
         }),
     });
 
-    const toolContextLayer = Layer.succeed(
-      DiscordToolContext,
-      DiscordToolContext.of({
-        channel: input.channel,
-        executeOrdered: input.pump.executeOrdered,
-      }),
-    );
-
     const discordTools = yield* makeDiscordTools({
       enableAgenticWorkspace: config.enableAgenticWorkspace,
     }).pipe(
-      Effect.provide(toolContextLayer),
+      Effect.provideService(DiscordToolContext, DiscordToolContext.of({ channel: input.channel })),
       Effect.provideService(SessionContainer.Service, sessionContainer),
     );
 
@@ -320,6 +318,7 @@ export const createPiSession = (
     });
 
     const harness = yield* openHarness({ channelId: input.channel.id, sessionFile, registry });
+    const closed = yield* Effect.promise(() => harness.closed).pipe(Effect.forkScoped);
 
     const root = yield* tryDurablePromise((context) => harness.root(context)).pipe(
       initError("Failed to open conversation"),
@@ -334,9 +333,38 @@ export const createPiSession = (
       ),
     ).pipe(initError("Failed to configure conversation"));
 
-    yield* watchSessionEvents(harness, root.id, input.handleSessionEvent).pipe(
-      initError("Failed to watch session events"),
+    // Runs after the feed's final pass, which may show what is left, and before the harness closes.
+    yield* Effect.addFinalizer(() =>
+      tryDurablePromise((context) => harness.inspect(context)).pipe(
+        Effect.map(
+          ({ tasks, submissions }) =>
+            tasks.some(({ record }) => record.conversationId === root.id) ||
+            submissions.some(({ conversationId }) => conversationId === root.id),
+        ),
+        // Checked second: work that ends in between has stored its output by then.
+        Effect.filterOrElse(
+          (isWorking) => isWorking,
+          () => ChannelFeed.hasUnshown(harness, root),
+        ),
+        Effect.flatMap(input.recordUnfinished),
+        Effect.ignore({
+          log: "Warn",
+          message: "Failed to record whether the session has unfinished work",
+        }),
+      ),
     );
+    yield* ChannelFeed.make({
+      channel: input.channel,
+      harness,
+      conversation: root,
+      showThinking: input.showThinking,
+      openFile: (path) =>
+        openAttachment(input.channel, path).pipe(
+          Effect.provideService(SessionContainer.Service, sessionContainer),
+          Effect.provideService(GuestPath.Service, guestPath),
+        ),
+      sessionName: sessionFile.name,
+    }).pipe(initError("Failed to show the conversation in the channel"));
 
     // A run starts its background compaction in the same commit as other run work, so once the conversation is idle,
     // every background task the run started is live.
@@ -387,6 +415,7 @@ export const createPiSession = (
       sessionName: sessionFile.name,
       harness,
       conversation: root,
+      isClosed: Effect.sync(() => closed.pollUnsafe() !== undefined),
       retainUntilIdle,
     } satisfies PiSession;
   });

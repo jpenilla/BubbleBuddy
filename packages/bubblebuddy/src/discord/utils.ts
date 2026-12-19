@@ -4,13 +4,9 @@ import {
   type GuildTextBasedChannel,
   type MessageCreateOptions,
   type MessageEditOptions,
-  type MessageMentionOptions,
-  type ReplyOptions,
   type Snowflake,
 } from "discord.js";
 import { Effect, Schema } from "effect";
-
-import { splitDiscordMessage } from "./response-formatting.ts";
 
 export const EMBED_COLOR = {
   danger: 0xe74c3c,
@@ -88,35 +84,4 @@ export const editMessage = Effect.fn("editMessage")(function* (
   yield* tryDiscordJsPromise((signal) =>
     channel.client.rest.patch(Routes.channelMessage(channel.id, id), { ...payload, signal }),
   );
-});
-
-export const sendChunkedMessage = Effect.fn("sendChunkedMessage")(function* (opts: {
-  channel: GuildTextBasedChannel;
-  content: string;
-  reply?: ReplyOptions;
-  allowedMentions?: MessageMentionOptions;
-  /** Called with each chunk's message ID once it is sent. */
-  onSent?: (id: Snowflake) => Effect.Effect<void>;
-}) {
-  const chunks = splitDiscordMessage(opts.content);
-  const send = (options: MessageCreateOptions) =>
-    sendMessage(opts.channel, options).pipe(
-      Effect.tap((id) => (opts.onSent === undefined ? Effect.void : opts.onSent(id))),
-    );
-
-  for (const [index, chunk] of chunks.entries()) {
-    if (index === 0 && opts.reply !== undefined) {
-      yield* send({
-        content: chunk,
-        reply: opts.reply,
-        allowedMentions: opts.allowedMentions,
-      });
-      continue;
-    }
-
-    yield* send({
-      content: chunk,
-      allowedMentions: opts.allowedMentions,
-    });
-  }
 });

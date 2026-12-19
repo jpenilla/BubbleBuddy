@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 import { formatMessageForPrompt } from "../src/discord/prompt-formatting.ts";
 import { DiscordToolContext } from "../src/discord/tool-context.ts";
 import { fetchMessageTool } from "../src/discord/tools/fetch-message.ts";
-import { createTestMessage, executeWithoutPosting, toolCall } from "./helpers.ts";
+import { createTestMessage, toolCall } from "./helpers.ts";
 
 const createChannel = (fetch: (id: string) => Promise<unknown>): GuildTextBasedChannel =>
   ({ messages: { fetch } }) as unknown as GuildTextBasedChannel;
@@ -17,7 +17,6 @@ const createTool = (channel: GuildTextBasedChannel) =>
       DiscordToolContext,
       DiscordToolContext.of({
         channel,
-        executeOrdered: executeWithoutPosting,
       }),
     ),
     Effect.runPromise,

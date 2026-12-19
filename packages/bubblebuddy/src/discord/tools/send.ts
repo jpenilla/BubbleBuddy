@@ -1,55 +1,20 @@
 import { type ToolExecutionResult } from "@earendil-works/pi-durable";
-import { NodeStream } from "@effect/platform-node";
-import { GuildPremiumTier, type GuildTextBasedChannel } from "discord.js";
-import { Effect, Ref, Stream } from "effect";
-import { GuestPath } from "incus-api";
-import { Type } from "typebox";
+import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
+import { Effect } from "effect";
 
 import { AgentToolError, defineEffectTool } from "../../pi/effect-tool.ts";
-import { SessionContainer } from "../../session/session-container.ts";
 import { DISCORD_SAFE_MESSAGE_LIMIT } from "../../shared/constants.ts";
-import { listUsableStickers } from "../assets.ts";
-import { OutputPump } from "../output-pump.ts";
-import { DiscordToolContext } from "../tool-context.ts";
+import { requestFromFeed, requestOutcome } from "../feed/requests.ts";
 
 const MAX_STICKERS = 3;
 const MAX_FILES = 10;
-
-const getGuildUploadLimit = (premiumTier: GuildPremiumTier): bigint => {
-  if (premiumTier >= GuildPremiumTier.Tier3) return 100_000_000n; // 100 MB
-  if (premiumTier >= GuildPremiumTier.Tier2) return 50_000_000n; // 50 MB
-  return 10_485_760n; // 10 MiB
-};
-
-const resolveGuestPath = Effect.fnUntraced(function* (cwd: GuestPath.GuestPath, inputPath: string) {
-  const rawPath = inputPath.trim();
-  if (rawPath.length === 0) {
-    return yield* new AgentToolError({ message: "File path must not be empty." });
-  }
-  const guestPath = yield* GuestPath.Service;
-  return yield* guestPath.resolve(cwd, rawPath);
-});
-
-const replyOptions = (params: { replyTo?: string; ping?: boolean }) =>
-  params.replyTo === undefined
-    ? undefined
-    : {
-        reply: {
-          messageReference: params.replyTo,
-          failIfNotExists: true,
-        },
-        allowedMentions:
-          params.ping === false
-            ? { parse: ["users", "roles", "everyone"] as const, repliedUser: false }
-            : undefined,
-      };
 
 const sentResult = (terminate: boolean): ToolExecutionResult => ({
   output: [{ type: "text", text: "Sent message." }],
   control: { terminate: terminate ? true : undefined },
 });
 
-type FileSendParams = { readonly filePaths?: readonly string[] };
+type FileSendParams = { readonly filePaths?: string[] };
 
 export const makeSendTool = Effect.fn("makeSendTool")(function* (options: {
   readonly enableAgenticWorkspace: boolean;
@@ -60,35 +25,35 @@ export const makeSendTool = Effect.fn("makeSendTool")(function* (options: {
     description: enableFiles
       ? "Send a message with a reply reference, stickers, or file attachments. Requires at least one of replyTo, stickerIds, or filePaths."
       : "Send a message with a reply reference or stickers. Requires at least one of replyTo or stickerIds.",
-    parameters: Type.Object({
-      content: Type.Optional(
-        Type.String({
+    parameters: obj({
+      content: opt(
+        str({
           description: enableFiles
             ? "Message text; required unless sending stickers or files"
             : "Message text; required unless sending stickers",
         }),
       ),
-      replyTo: Type.Optional(Type.String({ description: "ID of the message to reply to" })),
-      ping: Type.Optional(
-        Type.Boolean({
+      replyTo: opt(str({ description: "ID of the message to reply to" })),
+      ping: opt(
+        bool({
           description:
             "Notify the author of the replied-to message (default true; only applies with replyTo). Explicit mentions in content are unaffected.",
         }),
       ),
-      stickerIds: Type.Optional(
-        Type.Array(Type.String(), {
+      stickerIds: opt(
+        arr(str(), {
           minItems: 1,
           maxItems: MAX_STICKERS,
           description: `Sticker IDs (up to ${MAX_STICKERS})`,
         }),
       ),
-      terminate: Type.Boolean({
+      terminate: bool({
         description: "End the turn after this send succeeds.",
       }),
       ...(enableFiles
         ? {
-            filePaths: Type.Optional(
-              Type.Array(Type.String(), {
+            filePaths: opt(
+              arr(str(), {
                 minItems: 1,
                 maxItems: MAX_FILES,
                 description: `Paths of files in the container to upload (up to ${MAX_FILES}); may be absolute or relative to /workspace`,
@@ -97,12 +62,17 @@ export const makeSendTool = Effect.fn("makeSendTool")(function* (options: {
           }
         : {}),
     }),
-    replay: "unsafe",
+    replay: "safe",
     executionMode: "sequential",
-    execute: (params) =>
+    execute: (params, api) =>
       Effect.gen(function* () {
-        const context = yield* DiscordToolContext;
         const { content, replyTo, ping, stickerIds, terminate } = params;
+        const outcome = yield* requestOutcome(api);
+        if (outcome?.error !== undefined) {
+          return yield* new AgentToolError({ message: outcome.error });
+        }
+        if (outcome !== undefined) return sentResult(terminate);
+
         const filePaths = enableFiles ? (params as FileSendParams).filePaths : undefined;
         const hasAttachments =
           (stickerIds !== undefined && stickerIds.length > 0) ||
@@ -136,99 +106,15 @@ export const makeSendTool = Effect.fn("makeSendTool")(function* (options: {
               message: "content is required unless sending stickers or files.",
             });
           }
-          yield* context.executeOrdered(
-            OutputPump.sendChunked({
-              content,
-              ...replyOptions({ replyTo, ping }),
-            }),
-          );
-          return sentResult(terminate);
         }
 
-        const stickers =
-          stickerIds === undefined ? [] : yield* resolveStickers(context, stickerIds);
-        const files = filePaths === undefined ? [] : yield* resolveFiles(context, filePaths);
-
-        yield* context.executeOrdered(
-          OutputPump.send({
-            content,
-            stickers,
-            files,
-            ...replyOptions({ replyTo, ping }),
-          }),
-        );
-
-        return sentResult(terminate);
+        return yield* requestFromFeed(api, {
+          type: "message",
+          ...(content === undefined ? {} : { content }),
+          ...(replyTo === undefined ? {} : { reply: { messageId: replyTo, ping: ping ?? true } }),
+          ...(stickerIds === undefined ? {} : { stickers: stickerIds }),
+          ...(filePaths === undefined ? {} : { files: filePaths }),
+        });
       }),
   });
 });
-
-const resolveStickers = (
-  context: { channel: GuildTextBasedChannel },
-  stickerIds: readonly string[],
-) =>
-  Effect.gen(function* () {
-    const stickers = yield* listUsableStickers(context);
-    const resolved: string[] = [];
-    const missing: string[] = [];
-    for (const id of stickerIds) {
-      if (stickers.some(({ sticker }) => sticker.id === id)) {
-        resolved.push(id);
-      } else {
-        missing.push(id);
-      }
-    }
-    if (missing.length > 0) {
-      return yield* new AgentToolError({
-        message: `Sticker(s) not available here: ${missing.join(", ")}.`,
-      });
-    }
-    return resolved;
-  });
-
-const resolveFiles = (
-  context: { channel: { guild: { premiumTier: GuildPremiumTier } } },
-  filePaths: readonly string[],
-) =>
-  Effect.gen(function* () {
-    const sessionContainer = yield* SessionContainer.Service;
-    const container = yield* sessionContainer.get;
-    const limit = getGuildUploadLimit(context.channel.guild.premiumTier);
-
-    return yield* Effect.forEach(filePaths, (inputPath) =>
-      Effect.gen(function* () {
-        const guestPath = yield* GuestPath.Service;
-        const filePath = yield* resolveGuestPath(sessionContainer.cwd, inputPath);
-        const file = yield* container.files.readFile(filePath);
-        if (file.size !== undefined && file.size > limit) {
-          return yield* new AgentToolError({
-            message: `File size ${file.size} exceeds this server's upload limit of ${limit} bytes.`,
-          });
-        }
-
-        const bytesRead = yield* Ref.make(0n);
-        const limited = file.bytes.pipe(
-          Stream.tap((chunk) =>
-            Ref.updateAndGet(bytesRead, (size) => size + BigInt(chunk.byteLength)).pipe(
-              Effect.flatMap((size) =>
-                size > limit
-                  ? Effect.fail(
-                      new AgentToolError({
-                        message: `File exceeds this server's upload limit of ${limit} bytes.`,
-                      }),
-                    )
-                  : Effect.void,
-              ),
-            ),
-          ),
-        );
-        const readable = yield* NodeStream.toReadable(limited);
-        yield* Effect.addFinalizer(() => Effect.sync(() => readable.destroy()));
-
-        return {
-          attachment: readable,
-          name: guestPath.path.basename(filePath),
-        };
-      }),
-    );
-  });
