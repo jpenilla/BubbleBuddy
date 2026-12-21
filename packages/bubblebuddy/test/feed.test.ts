@@ -23,6 +23,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { describe, expect, it, vi } from "@effect/vitest";
 import {
+  type APICollapsibleItem,
   type APIEmbed,
   type APIMessageTopLevelComponent,
   type AttachmentPayload,
@@ -151,18 +152,21 @@ const cardTexts = (body: MessageBody): string[] => {
   );
 };
 
-/** A tools card's rows: the text displays inside its collapsible. */
-const toolRows = (message: Shown): string[] => {
+/** A tools card's collapsible items. */
+const toolItems = (message: Shown): APICollapsibleItem[] => {
   const [container] = latest(message).components ?? [];
   if (container === undefined || !("components" in container)) return [];
   return container.components.flatMap((component) =>
-    component.type === ComponentType.Collapsible
-      ? component.items.flatMap((item) =>
-          item.components.flatMap((child) => ("content" in child ? [child.content] : [])),
-        )
-      : [],
+    component.type === ComponentType.Collapsible ? component.items : [],
   );
 };
+/** A tools card's rows: the text displays inside its collapsible. */
+const toolRows = (message: Shown): string[] =>
+  toolItems(message).flatMap((item) =>
+    item.components.flatMap((child) => ("content" in child ? [child.content] : [])),
+  );
+/** A tools card's label: what shows while it is collapsed. */
+const toolsLabel = (message: Shown) => toolItems(message)[0]?.label;
 /** A card built from components: a tools card, or a tool's own card. */
 const isComponentCard = (message: Shown) => latest(message).components !== undefined;
 
@@ -780,6 +784,7 @@ describe("channel feed", () => {
       const toolCards = shown.filter(isComponentCard);
       expect(toolCards).toHaveLength(1);
       expect(toolRows(toolCards[0])).toHaveLength(2);
+      expect(toolsLabel(toolCards[0])).toBe("🛠️ Tools 2/2");
     }).pipe(Effect.scoped),
   );
 

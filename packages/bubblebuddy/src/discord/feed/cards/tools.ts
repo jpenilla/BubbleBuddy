@@ -7,7 +7,7 @@ import {
 
 import { inlineCode } from "../../../shared/markdown.ts";
 import { EMBED_COLOR } from "../../utils.ts";
-import { type ToolRow } from "../state.ts";
+import { isRowFinal, type ToolRow } from "../state.ts";
 
 const TOOL_STATUS_EMOJI = {
   running: "⏳",
@@ -24,13 +24,19 @@ const formatRow = (row: ToolRow): string => {
   return `${heading}\n${inlineCode(row.description, ROW_LIMIT - heading.length - 1)}`;
 };
 
+const label = (rows: readonly ToolRow[]): string => {
+  const finished = rows.filter(isRowFinal).length;
+  const progress = `🛠️ Tools ${finished}/${rows.length}`;
+  return finished < rows.length ? `${progress} ${TOOL_STATUS_EMOJI.running}` : progress;
+};
+
 export const create = (rows: readonly ToolRow[]): ContainerBuilder =>
   new ContainerBuilder()
     .setAccentColor(EMBED_COLOR.neutral)
     .addCollapsibleComponents(
       new CollapsibleBuilder().addItems(
         new CollapsibleItemBuilder()
-          .setLabel(`🛠️ Tools (${rows.length})`)
+          .setLabel(label(rows))
           .addTextDisplayComponents(
             rows.map((row) => new TextDisplayBuilder().setContent(formatRow(row))),
           ),
