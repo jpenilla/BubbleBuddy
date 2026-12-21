@@ -26,6 +26,7 @@ import {
   type APIEmbed,
   type APIMessageTopLevelComponent,
   type AttachmentPayload,
+  ComponentType,
   type GuildTextBasedChannel,
   Routes,
 } from "discord.js";
@@ -150,8 +151,18 @@ const cardTexts = (body: MessageBody): string[] => {
   );
 };
 
-/** A tools card's rows: the text displays after its heading. */
-const toolRows = (message: Shown): string[] => cardTexts(latest(message)).slice(1);
+/** A tools card's rows: the text displays inside its collapsible. */
+const toolRows = (message: Shown): string[] => {
+  const [container] = latest(message).components ?? [];
+  if (container === undefined || !("components" in container)) return [];
+  return container.components.flatMap((component) =>
+    component.type === ComponentType.Collapsible
+      ? component.items.flatMap((item) =>
+          item.components.flatMap((child) => ("content" in child ? [child.content] : [])),
+        )
+      : [],
+  );
+};
 /** A card built from components: a tools card, or a tool's own card. */
 const isComponentCard = (message: Shown) => latest(message).components !== undefined;
 

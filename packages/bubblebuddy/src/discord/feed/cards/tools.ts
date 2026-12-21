@@ -1,4 +1,9 @@
-import { ContainerBuilder, TextDisplayBuilder } from "discord.js";
+import {
+  CollapsibleBuilder,
+  CollapsibleItemBuilder,
+  ContainerBuilder,
+  TextDisplayBuilder,
+} from "discord.js";
 
 import { inlineCode } from "../../../shared/markdown.ts";
 import { EMBED_COLOR } from "../../utils.ts";
@@ -15,12 +20,18 @@ const formatRow = (row: ToolRow): string => {
   return row.description === undefined ? heading : `${heading}\n${inlineCode(row.description)}`;
 };
 
+/** The calls fold away under one line, and show when it is expanded. */
 export const create = (rows: readonly ToolRow[]): ContainerBuilder =>
   new ContainerBuilder()
     .setAccentColor(EMBED_COLOR.neutral)
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent("🛠️ **Tools**"),
-      ...rows.map((row) => new TextDisplayBuilder().setContent(formatRow(row))),
+    .addCollapsibleComponents(
+      new CollapsibleBuilder().addItems(
+        new CollapsibleItemBuilder()
+          .setLabel(`🛠️ Tools (${rows.length})`)
+          .addTextDisplayComponents(
+            rows.map((row) => new TextDisplayBuilder().setContent(formatRow(row))),
+          ),
+      ),
     );
 
 export * as ToolsCard from "./tools.ts";
