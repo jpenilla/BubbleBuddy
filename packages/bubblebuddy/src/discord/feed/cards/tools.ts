@@ -29,7 +29,7 @@ const formatRow = (row: ToolRow): string => {
 
 const label = (rows: readonly ToolRow[]): string => {
   const finished = rows.filter(isRowFinal).length;
-  const progress = `🛠️ Tools ${finished}/${rows.length}`;
+  const progress = `🛠️ Tools (${finished}/${rows.length})`;
   return finished < rows.length ? `${progress} ${TOOL_STATUS_EMOJI.running}` : progress;
 };
 
