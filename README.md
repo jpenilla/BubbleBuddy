@@ -159,7 +159,7 @@ These commands apply to the current channel or thread:
 
 - `/abort` — abort the current run, compaction, or retry.
 - `/compact` — manually compact the current session.
-- `/new` — discard the current session; the next interaction starts fresh.
+- `/new` (or `/clear`) — discard the current session; the next interaction starts fresh.
 - `/reply-mode` — set reply mode: `mention-only` (default) or `automatic`.
 - `/settings` — show this channel's settings.
 - `/status` — show session status; use `view: detailed` for more information.

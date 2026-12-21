@@ -7,7 +7,7 @@ import { tryDiscordJsPromise } from "../utils.ts";
 import { abortCommand } from "./abort.ts";
 import { createCommandDispatcher } from "./command.ts";
 import { compactCommand } from "./compact.ts";
-import { discardSessionCommand } from "./discard-session.ts";
+import { discardSessionCommands } from "./discard-session.ts";
 import { replyModeCommand } from "./reply-mode.ts";
 import { settingsCommand } from "./settings.ts";
 import { statusCommand } from "./status.ts";
@@ -20,7 +20,7 @@ export const SlashCommandsLayer = Layer.effectDiscard(
     const commands = yield* Effect.all([
       abortCommand,
       compactCommand,
-      discardSessionCommand,
+      ...discardSessionCommands,
       replyModeCommand,
       settingsCommand,
       statusCommand,
