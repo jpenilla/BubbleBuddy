@@ -18,6 +18,9 @@ const TOOL_STATUS_EMOJI = {
 /** The most characters a row takes. */
 const ROW_LIMIT = 200;
 
+/** The most rows a card holds: 20 rows of 200 characters fill Discord's 4,000-character limit on a message's text. */
+export const MAX_ROWS = 20;
+
 const formatRow = (row: ToolRow): string => {
   const heading = `${TOOL_STATUS_EMOJI[row.phase]} **${row.toolName}**`;
   if (row.description === undefined) return heading;

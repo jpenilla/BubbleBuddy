@@ -19,6 +19,7 @@ import {
   type TaskOutcome,
 } from "@earendil-works/pi-durable";
 
+import { ToolsCard } from "./cards/tools.ts";
 import { type Requests } from "./requests.ts";
 import {
   type AnswerBlock,
@@ -46,8 +47,6 @@ export interface Revision {
   readonly view: ConversationView;
   readonly requests: Requests;
 }
-
-const MAX_TOOLS_PER_GROUP = 8;
 
 /** Closes the open tools card: whatever comes next in the channel follows it. */
 const closeGroup = (next: FeedState) => {
@@ -132,7 +131,7 @@ const showCall = (next: FeedState, { key, view }: UnstartedCall) => {
     view.type === "toolGroup" &&
     last?.view.type === "toolGroup" &&
     last.key === next.openGroup &&
-    last.view.rows.length < MAX_TOOLS_PER_GROUP
+    last.view.rows.length < ToolsCard.MAX_ROWS
   ) {
     const rows = [...last.view.rows, ...view.rows];
     revise(next, next.items.length - 1, { ...last.view, rows });
