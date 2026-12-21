@@ -20,17 +20,17 @@ const formatRow = (row: ToolRow): string => {
   return row.description === undefined ? heading : `${heading}\n${inlineCode(row.description)}`;
 };
 
-/** The calls fold away under one line, and show when it is expanded. */
 export const create = (rows: readonly ToolRow[]): ContainerBuilder =>
-  new ContainerBuilder().setAccentColor(EMBED_COLOR.neutral).addCollapsibleComponents(
-    new CollapsibleBuilder().addItems(
-      new CollapsibleItemBuilder()
-        // Discord shows a label as plain text, without markdown.
-        .setLabel(`🛠️ Tools (${rows.length})`)
-        .addTextDisplayComponents(
-          rows.map((row) => new TextDisplayBuilder().setContent(formatRow(row))),
-        ),
-    ),
-  );
+  new ContainerBuilder()
+    .setAccentColor(EMBED_COLOR.neutral)
+    .addCollapsibleComponents(
+      new CollapsibleBuilder().addItems(
+        new CollapsibleItemBuilder()
+          .setLabel(`🛠️ Tools (${rows.length})`)
+          .addTextDisplayComponents(
+            rows.map((row) => new TextDisplayBuilder().setContent(formatRow(row))),
+          ),
+      ),
+    );
 
 export * as ToolsCard from "./tools.ts";
