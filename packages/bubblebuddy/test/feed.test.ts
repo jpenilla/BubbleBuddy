@@ -784,7 +784,7 @@ describe("channel feed", () => {
       const toolCards = shown.filter(isComponentCard);
       expect(toolCards).toHaveLength(1);
       expect(toolRows(toolCards[0])).toHaveLength(2);
-      expect(toolsLabel(toolCards[0])).toBe("🛠️ Tools 2/2");
+      expect(toolsLabel(toolCards[0])).toBe("🛠️ Tools (2/2)");
     }).pipe(Effect.scoped),
   );
 
