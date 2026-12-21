@@ -15,9 +15,13 @@ const TOOL_STATUS_EMOJI = {
   error: "❌",
 } as const;
 
+/** The most characters a row takes. */
+const ROW_LIMIT = 200;
+
 const formatRow = (row: ToolRow): string => {
   const heading = `${TOOL_STATUS_EMOJI[row.phase]} **${row.toolName}**`;
-  return row.description === undefined ? heading : `${heading}\n${inlineCode(row.description)}`;
+  if (row.description === undefined) return heading;
+  return `${heading}\n${inlineCode(row.description, ROW_LIMIT - heading.length - 1)}`;
 };
 
 export const create = (rows: readonly ToolRow[]): ContainerBuilder =>
