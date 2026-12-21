@@ -41,4 +41,5 @@ allowBuilds:
   ssh2: true
 
 patchedDependencies:
+  '@discordjs/builders@1.15.0': patches/@discordjs__builders@1.15.0.patch
   '@earendil-works/pi-coding-agent': patches/@earendil-works__pi-coding-agent.patch

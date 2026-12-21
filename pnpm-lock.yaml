@@ -65,6 +65,7 @@ catalogs:
       version: 5.1.2
 
 patchedDependencies:
+  '@discordjs/builders@1.15.0': ec8aa650d8af052638c76a353300479e28542035e40bbbad6147856a1498ff92
   '@earendil-works/pi-coding-agent': ee2d0f7916f39a428e3551774354600c73f90c683096aaa430751ebede154bf7
 
 importers:
@@ -1938,7 +1939,7 @@ snapshots:
 
   '@babel/runtime@7.29.20': {}
 
-  '@discordjs/builders@1.15.0':
+  '@discordjs/builders@1.15.0(patch_hash=ec8aa650d8af052638c76a353300479e28542035e40bbbad6147856a1498ff92)':
     dependencies:
       '@discordjs/formatters': 0.6.2
       '@discordjs/util': 1.2.0
@@ -2675,7 +2676,7 @@ snapshots:
 
   discord.js@14.28.1:
     dependencies:
-      '@discordjs/builders': 1.15.0
+      '@discordjs/builders': 1.15.0(patch_hash=ec8aa650d8af052638c76a353300479e28542035e40bbbad6147856a1498ff92)
       '@discordjs/collection': 1.5.3
       '@discordjs/formatters': 0.6.2
       '@discordjs/rest': 2.6.3
