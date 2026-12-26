@@ -19,7 +19,7 @@ catalog:
   effect: 4.2.1
   "@effect/platform-node": 4.2.1
   "@effect/sql-sqlite-node": 4.2.1
-  "@effect/tsgo": 0.78.0
+  "@effect/tsgo": 0.80.0
   "@effect/vitest": 4.2.1
   typescript: 7.0.2
   "@types/node": ^26.6.12
